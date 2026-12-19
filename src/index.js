@@ -87,6 +87,14 @@ async function workspaceFolderStatus(path) {
   }
 }
 
+async function canonicalWorkspacePath(path) {
+  try {
+    return await realpath(path);
+  } catch {
+    return path;
+  }
+}
+
 async function configuredWritableFolders(sandboxPolicy) {
   const roots = sandboxPolicy?.additionalWritableRoots ?? [];
   const checked = await Promise.all(roots.map(async root => {
@@ -434,12 +442,14 @@ function createRpcHandler(ctx, dshHome, invalidateSkillCatalog = () => {}) {
             : projectStartWorkspaceId(project);
           const { roots } = skillRootsForProject(project, pathsByWorkspaceId);
           const { candidates } = instructionCandidatesForProject(project, pathsByWorkspaceId);
-          const [{ skillsByRoot, rootStates }, instructions, folderStatuses] = await Promise.all([
+          const [{ skillsByRoot, rootStates }, instructions, folderStatuses, canonicalPaths] = await Promise.all([
             gatherSkills(roots),
             gatherInstructions(candidates),
             Promise.all([...workspaces].map(async ([id, workspace]) => [id, await workspaceFolderStatus(workspace.path)])),
+            Promise.all([...workspaces].map(async ([id, workspace]) => [id, await canonicalWorkspacePath(workspace.path)])),
           ]);
           const statusesByWorkspaceId = Object.fromEntries(folderStatuses);
+          const canonicalPathsByWorkspaceId = Object.fromEntries(canonicalPaths);
           const skills = ctx.get('skills');
           if (payload?.refresh === true) invalidateSkillCatalog();
           // The new session does not have an agent scope yet. Preview the same
@@ -461,6 +471,7 @@ function createRpcHandler(ctx, dshHome, invalidateSkillCatalog = () => {}) {
           const plan = buildContextPlan({
             project,
             pathsByWorkspaceId,
+            canonicalPathsByWorkspaceId,
             namesByWorkspaceId,
             statusesByWorkspaceId,
             skillsByRoot,

@@ -269,10 +269,15 @@ function buildContextPlan(input = {}) {
   const nonContributing = members.filter(member => !contributingMembers.has(member.workspaceId));
   const writeBoundary = describeWriteBoundary(input.sandboxMode, input.activeWorkspaceId);
   if (writeBoundary.writable === 'active-member-only') {
-    const roots = [paths[input.activeWorkspaceId], ...(input.additionalWritableRoots ?? [])]
+    const canonicalPaths = input.canonicalPathsByWorkspaceId ?? {};
+    const pathForCheck = id => canonicalPaths[id] ?? paths[id];
+    const roots = [pathForCheck(input.activeWorkspaceId), ...(input.additionalWritableRoots ?? [])]
       .filter(root => typeof root === 'string' && root.length > 0);
     writeBoundary.writableWorkspaceIds = folders
-      .filter(folder => typeof folder.path === 'string' && roots.some(root => folderIsWithin(folder.path, root)))
+      .filter(folder => {
+        const candidate = pathForCheck(folder.workspaceId);
+        return typeof candidate === 'string' && roots.some(root => folderIsWithin(candidate, root));
+      })
       .map(folder => folder.workspaceId);
     if (writeBoundary.writableWorkspaceIds.some(id => id !== input.activeWorkspaceId)) {
       writeBoundary.writable = 'selected-members';
