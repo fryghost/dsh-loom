@@ -33,6 +33,9 @@ const CLIENT = join(__dirname, '..', 'src', 'client.cjs');
  */
 function primitivesArtifact() {
   const candidates = [
+    join(CHECKOUT, 'packages', 'client', 'ui-primitives', 'lib', 'client.js'),
+    join(CHECKOUT, 'node_modules', '.pnpm', 'node_modules', '@deepseek-ai', 'dsh-client-ui-primitives', 'lib', 'client.js'),
+    join(CHECKOUT, 'node_modules', '@deepseek-ai', 'dsh-client-ui-primitives', 'lib', 'client.js'),
     join(CHECKOUT, 'node_modules', '.pnpm', 'node_modules', '@deepseek-ai', 'dsh-client-ui-primitives', 'lib', 'index.js'),
     join(CHECKOUT, 'packages', 'client', 'ui-primitives', 'lib', 'index.js'),
     join(CHECKOUT, 'node_modules', '@deepseek-ai', 'dsh-client-ui-primitives', 'lib', 'index.js'),
@@ -40,9 +43,14 @@ function primitivesArtifact() {
   return candidates.find(candidate => existsSync(candidate));
 }
 
-/** The host's real export names, parsed from its built artifact. */
+/** The host's real export names, parsed from its built artifact (DSH 0.3 client.js or 0.2 index.js). */
 function hostExports(path) {
   const source = readFileSync(path, 'utf8');
+  const cjsNames = new Set();
+  for (const match of source.matchAll(/\bexports\.([A-Za-z_$][A-Za-z0-9_$]*)\s*=/g)) {
+    cjsNames.add(match[1]);
+  }
+  if (cjsNames.size > 0) return cjsNames;
   const declaration = /^export \{([\s\S]*?)\};?\s*$/m.exec(source);
   assert.ok(declaration, `could not parse the export list of ${path}`);
   return new Set(declaration[1]
@@ -140,7 +148,7 @@ test('the primitives artifact resolves where this test expects it', () => {
       `the checkout exists at ${CHECKOUT} but its primitives artifact was not found; `
       + 'the contract checks above are silently skipping, which hides a real problem');
   } else {
-    assert.match(artifact, /dsh-client-ui-primitives[/\\]lib[/\\]index\.js$/,
+    assert.match(artifact, /(?:dsh-client-ui-primitives|ui-primitives)[/\\]lib[/\\](?:client|index)\.js$/,
       'the artifact must be the built primitives entry');
   }
 });

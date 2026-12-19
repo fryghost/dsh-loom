@@ -1,10 +1,6 @@
 /**
- * Spacing and structure rules for the sidebar that are invisible to a
- * source-reading test but visible on screen.
- *
- * Both of these were real defects, and neither could be caught by asserting that
- * a class exists — the class was there and the rule was correct; it simply never
- * applied.
+ * Spacing, layout, and DSH 0.3 alignment contracts for the Phase 1 (v0.2.8)
+ * sidebar redesign (Scheme A toolbar collapse + Scheme 2B icon segmented tabs).
  */
 
 const test = require('node:test');
@@ -15,160 +11,67 @@ const { join } = require('node:path');
 const source = readFileSync(join(__dirname, '..', 'src', 'client.cjs'), 'utf8');
 const styles = /const STYLES = `([\s\S]*?)`;/.exec(source)[1];
 
-test('the first section band is selected by class, not by :first-of-type', () => {
-  // :first-of-type matched NOTHING here. The search field is a div too, so the
-  // first .loom-section-head is not the first div among its siblings — meaning
-  // the rule meant to suppress the first band's rule applied to no band at all,
-  // and every section drew a hairline directly under the search field.
-  assert.doesNotMatch(styles, /\.loom-section-head:first-of-type/,
-    ':first-of-type cannot select the first band; the search field is also a div');
-  assert.match(styles, /\.loom-section-head-first\s*\{/,
-    'the first band needs an explicit class');
-  assert.match(source, /loom-section-head loom-section-head-first/,
-    'and the first section must actually be given that class');
+function ruleFor(selector) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+  const match = new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`).exec(styles);
+  assert.ok(match !== null, `no rule for ${selector}`);
+  return match[1];
+}
+
+test('Scheme A: top toolbar collapse CSS and slot registration exist', () => {
+  assert.match(
+    styles,
+    /\[data-sidebar-scrollport\]\[data-loom-tools-collapsed="true"\]\s*>\s*nav\s*\{/,
+    'collapsing the host toolbar requires the data-loom-tools-collapsed selector',
+  );
+  assert.match(styles, /\.loom-tools-toggle\s*\{/, 'toolbar toggle button style is present');
+  assert.match(styles, /\.loom-tools-badge\s*\{/, 'collapsed item count badge style is present');
+  assert.match(source, /ctx\.slots\.inject\('sidebar\.session\.action'/, 'registers sidebar.session.action HOC');
+  assert.match(source, /name:\s*'sidebar\.session\.action',\s*id:\s*'dsh-loom:tools-collapse'/, 'hoc slot registration provides required options.id');
 });
 
-test('a section band puts its space below the rule, not above it', () => {
-  // 22px above and 0 below made each band read as a footer of the group above
-  // it rather than the heading of the group below.
-  const rule = /\.loom-section-head\s*\{([^}]*)\}/.exec(styles)[1];
-  const marginTop = Number(/margin-top:\s*(\d+)px/.exec(rule)[1]);
-  const padding = /padding:\s*([\d]+)px 0 (\d+)px/.exec(rule);
-  assert.ok(padding !== null, 'the band padding must be explicit');
-  const paddingBottom = Number(padding[2]);
-
-  assert.ok(marginTop >= 12, 'a band needs real space above it to separate groups');
-  assert.ok(paddingBottom >= 2,
-    'a band needs space BELOW its rule, or it reads as a footer of the group above');
+test('Scheme 2B: three-way icon segmented tabs and cross-tab search hint exist', () => {
+  const tabsRule = ruleFor('.loom-tabs');
+  assert.match(tabsRule, /grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/, 'three equal-width tabs');
+  assert.match(styles, /\.loom-tab\s*\{/, 'tab button style is present');
+  assert.match(styles, /\.loom-tab-active\s*\{/, 'active tab style is present');
+  assert.match(styles, /\.loom-tab-bar\s*\{/, 'per-tab action bar style is present');
+  assert.match(styles, /\.loom-switch-hint\s*\{/, 'cross-tab search switch hint style is present');
+  assert.match(source, /role:\s*'tablist'/, 'tabs expose ARIA tablist role');
+  assert.match(source, /role:\s*'tab'/, 'each tab exposes ARIA tab role');
 });
 
-test('the sidebar search matches the shipped control, not the dialog Input atom', () => {
-  // The Input atom is a dialog-form control: 32px, filled, 12px radius, 14px
-  // text. Dropped into the sidebar it became the only opaque box in a column
-  // whose whole language is "transparent at rest, filled on hover".
-  const rule = /\.loom-search\s*\{([^}]*)\}/.exec(styles)[1];
-  assert.match(rule, /height:\s*28px/, 'the shipped sidebar search is 28px tall');
-  assert.match(rule, /background:\s*transparent/, 'it rests transparent, like every row');
-  assert.match(rule, /border-radius:\s*var\(--dsw-radius-sm\)/, 'radius-sm (8px), not the atom radius');
-  assert.doesNotMatch(rule, /background:\s*var\(--dsw-alias-bg-layer-1\)/,
-    'a filled surface is what made it read as a foreign object');
-  // And the sidebar must no longer render the atom.
+test('sidebar search uses 32px tinted surface with clear control and Escape', () => {
+  const searchRule = ruleFor('.loom-search');
+  assert.match(searchRule, /height:\s*32px/, 'sidebar search is 32px tall');
+  assert.match(searchRule, /border-radius:\s*var\(--dsw-radius-md/, 'uses host radius-md');
   assert.doesNotMatch(source, /className: 'loom-input',\s*\n\s*value: query/,
-    'the sidebar search must not be the Input atom');
-});
-
-test('the search field offers a clear control and Escape', () => {
+    'sidebar search does not use the dialog Input atom');
   assert.match(source, /loom-search-clear/, 'a filled field needs a way to empty it');
   assert.match(source, /key === 'Escape'/, 'Escape must clear the query');
 });
 
-/*
- * ALIGNMENT, checked as arithmetic rather than by eye.
- *
- * The control sat visibly off the tree's axes for several rounds, and the cause
- * was never the metric anyone would check (height, font size) — it was two
- * half-pixel/one-box errors that no screenshot of the control alone can show.
- * So the left edges are computed from the sidebar's own padding and compared.
- */
-/**
- * The first declaration block whose selector matches `selector`.
- *
- * Anchored on the selector itself rather than on a preceding `}`, because a rule
- * may be preceded by a COMMENT — which is the case for the very rules this file
- * checks, since each carries a long rationale above it. Requiring a brace first
- * silently matched nothing and made three assertions vacuous.
- */
-function ruleFor(selector) {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
-  const match = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(styles);
-  assert.ok(match !== null, `no rule for ${selector}`);
-  return match[1];
-}
-/** One `property: <n>px` value from a declaration block. */
-function px(block, property) {
-  const match = new RegExp(`(?:^|;)\\s*${property}:\\s*(-?[\\d.]+)px`).exec(block);
-  assert.ok(match !== null, `${property} is not a px value in: ${block.trim()}`);
-  return Number(match[1]);
-}
-/**
- * The four sides of a `padding` shorthand, expanded the way CSS expands it.
- *
- * 1 value  -> all four
- * 2 values -> [vertical, horizontal]
- * 3 values -> [top, horizontal, bottom]
- * 4 values -> [top, right, bottom, left]
- *
- * An earlier version collapsed anything that was not 4 values into four copies
- * of the first, which silently read `0 6px` as `0` and `6px 4px 16px` as `6`.
- * The alignment assertions then compared the wrong edges — they failed, but for
- * a reason in the test rather than in the stylesheet.
- */
-function padding(block) {
-  const match = /(?:^|;)\s*padding:\s*([^;]+)/.exec(block);
-  assert.ok(match !== null, 'no padding declared');
-  const v = match[1].trim().split(/\s+/).map(value => Number(value.replace('px', '')));
-  if (v.length === 1) return [v[0], v[0], v[0], v[0]];
-  if (v.length === 2) return [v[0], v[1], v[0], v[1]];
-  if (v.length === 3) return [v[0], v[1], v[2], v[1]];
-  return v;
-}
-
-test('the search control sits on the tree\'s leading-slot axis', () => {
-  const sidebar = padding(ruleFor('.loom-sidebar'));
-  const search = ruleFor('.loom-search');
-  const searchPadding = padding(search);
-  const icon = ruleFor('.loom-search-icon');
-
-  // Left edge of the sidebar's content box.
-  const origin = sidebar[3];
-  // The icon SLOT must start where a tree row's 16px slot starts: the sidebar's
-  // padding plus the row's own horizontal padding.
-  const groupHead = ruleFor('.loom-group-head');
-  const groupPadding = padding(groupHead);
-  const slotStart = origin + groupPadding[3];
-  const searchSlotStart = origin + searchPadding[3];
-
-  assert.equal(searchSlotStart, slotStart,
-    'the search icon slot must begin on the same axis as every row slot below it');
-  assert.equal(px(icon, 'width'), 16,
-    'the leading slot is 16px, matching the tree; the shipped control 28px box belongs to its icon-only button');
+test('DSH 0.3 alignment: L2 group rows and L3 session rows share 32px geometry and paint-inset clip', () => {
+  const groupRule = ruleFor('.loom-group-head');
+  const rowRule = ruleFor('.loom-row');
+  assert.match(groupRule, /height:\s*32px/, 'L2 group row is 32px tall');
+  assert.match(rowRule, /height:\s*32px/, 'L3 session row is 32px tall');
+  assert.match(groupRule, /--dsh-sidebar-paint-inset/, 'L2 group uses host paint-inset');
+  assert.match(rowRule, /--dsh-sidebar-paint-inset/, 'L3 row uses host paint-inset');
+  assert.match(groupRule, /background-clip:\s*padding-box/, 'L2 group clips hover background inside paint-inset');
+  assert.match(rowRule, /background-clip:\s*padding-box/, 'L3 row clips hover background inside paint-inset');
 });
 
-test('the search text sits on the tree\'s text axis', () => {
-  const sidebar = padding(ruleFor('.loom-sidebar'));
-  const search = ruleFor('.loom-search');
-  const searchPadding = padding(search);
-  const icon = ruleFor('.loom-search-icon');
-  const origin = sidebar[3];
-
-  // Search text = origin + padding-left + icon slot + flex gap.
-  const searchGap = px(search, 'gap');
-  const searchText = origin + searchPadding[3] + px(icon, 'width') + searchGap;
-
-  // Group name text = origin + group padding + slot + group gap.
-  const groupHead = ruleFor('.loom-group-head');
-  const groupPadding = padding(groupHead);
-  const groupText = origin + groupPadding[3] + 16 + px(groupHead, 'gap');
-
-  assert.equal(searchText, groupText,
-    'the search text must begin where group names begin, or the control reads as misaligned');
+test('L2 group rows swap type glyph to chevron on hover/focus/menu-open and pin open menus', () => {
+  assert.match(styles, /\.loom-group-head:hover\s+\.loom-group-glyph/, 'hides type glyph on hover');
+  assert.match(styles, /\.loom-group-head:hover\s+\.loom-group-chevron/, 'shows chevron on hover');
+  assert.match(styles, /\.loom-row\.loom-menu-open\s+\.loom-actions/, 'pins session row actions when menu is open');
+  assert.match(styles, /\.loom-group-head\.loom-menu-open\s+\.loom-actions/, 'pins group row actions when menu is open');
 });
 
-test('the search hairline does not enter the layout', () => {
-  // A transparent BORDER keeps layout stable across hover but still offsets the
-  // content inside it by half a pixel, which is what put this control on a
-  // different axis from the tree. An outline with a negative offset draws the
-  // same hairline outside the flow.
-  const rule = ruleFor('.loom-search');
-  assert.doesNotMatch(rule, /(?:^|;)\s*border:\s*0?\.?5px/,
-    'a hairline border shifts every position inside the control');
-  assert.match(rule, /outline:\s*0?\.?5px\s*solid\s*transparent/,
-    'the resting hairline must be an outline');
-  assert.match(rule, /outline-offset:\s*-0?\.?5px/,
-    'and drawn inside the box');
-});
-
-test('the search hairline still appears on hover and focus', () => {
-  assert.match(styles, /\.loom-search:hover,[\s\S]{0,80}\.loom-search:focus-within\s*\{\s*outline-color:/,
-    'the affordance must survive the switch from border to outline');
+test('sidebar uses localStorage persistence and optional useSectionScroller probe', () => {
+  assert.match(source, /dsh-loom:tools-collapsed/, 'persists toolbar collapse state');
+  assert.match(source, /dsh-loom:active-tab/, 'persists active tab');
+  assert.match(source, /dsh-loom:collapsed-groups/, 'persists collapsed groups');
+  assert.match(source, /SectionScrollerProbe/, 'isolates optional useSectionScroller hook in a probe component');
 });

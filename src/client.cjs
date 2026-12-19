@@ -31,12 +31,13 @@ const React = require('react');
 // and the plugin looks uninstalled. Size still reaches the artwork through the
 // `size` prop, so passing 14/16/20 keeps the intended geometry.
 const {
-  Button, Tag, StateDot, Modal, Input, Menu,
-  IconPlusOutlineRegular, IconChevronDownOutlineRegular,
+  Button, Tag, StateDot, Modal, Input, Menu, Tooltip,
+  IconPlusOutlineRegular, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular,
   IconSearchOutlineRegular, IconCloseOutlineRegular, IconSlidersTwoOutlineRegular,
   IconEllipsisOutlineRegular, IconEditOutlineRegular, IconTrashOutlineRegular,
   IconBranchOutlineRegular, IconArchiveOutlineRegular, IconListPenOutlineRegular,
-  IconShareOutlineRegular,
+  IconShareOutlineRegular, IconLayersOutlineRegular, IconFolderCloseRegular,
+  IconNewChatOutlineRegular, IconCordisPluginOutlineRegular,
 } = require('@deepseek-ai/dsh-client-ui-primitives');
 
 const h = React.createElement;
@@ -228,6 +229,12 @@ const dictionaries = {
     migrateAttachFailed: '新会话已创建，但没能登记进目标工作区。它仍会显示在那里（会话记录在目标文件夹下），重启后会一并归位。',
     migrateDone: '已迁移到 {title}。',
     migrateOpen: '打开新会话',
+    collapseTools: '收起工具栏',
+    expandTools: '展开工具栏',
+    collapseToolsCount: '收起工具栏（{count}）',
+    expandToolsCount: '展开工具栏（{count}）',
+    noMatchesInTab: '当前分类没有匹配的会话',
+    switchToMatches: '查看「{tab}」中的 {count} 条结果',
   },
   en: {
     projects: 'Projects',
@@ -398,6 +405,12 @@ const dictionaries = {
     migrateAttachFailed: 'The new session was created but could not be recorded in the target workspace. It still appears there (its log lives in that folder) and will be accounted for on the next start.',
     migrateDone: 'Moved to {title}.',
     migrateOpen: 'Open the new session',
+    collapseTools: 'Collapse toolbar',
+    expandTools: 'Expand toolbar',
+    collapseToolsCount: 'Collapse toolbar ({count})',
+    expandToolsCount: 'Expand toolbar ({count})',
+    noMatchesInTab: 'No matching sessions in this tab',
+    switchToMatches: 'View {count} matches in {tab}',
   },
 };
 
@@ -572,94 +585,297 @@ const STYLES = `
         · every step is 8px (8 → 16 → 24), so depth needs no guesswork.
       A flat list distinguished only by a larger left padding — what this
       replaced — showed no structure at all. */
-.loom-sidebar {
-  display: flex; flex-direction: column;
-  height: 100%; overflow-y: auto;
-  padding: 6px 4px 16px;
-  color: var(--dsw-alias-label-primary);
-  font-size: 14px; line-height: 20px;
+/* ── Scheme A: top toolbar collapse (DSH 0.3 sidebar.panellist) ────── */
+[data-sidebar-scrollport] > nav {
+  transition:
+    max-height 200ms var(--ds-ease-in-out),
+    opacity 160ms var(--ds-ease-in-out),
+    margin 200ms var(--ds-ease-in-out);
 }
-/* The sidebar's search field.
-   (No backticks anywhere in this block: it is itself a template literal, and
-   one would end it early — which has now happened five times.)
+[data-sidebar-scrollport][data-loom-tools-collapsed="true"] > nav {
+  max-height: 0 !important;
+  opacity: 0 !important;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  overflow: hidden !important;
+  pointer-events: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-sidebar-scrollport] > nav { transition: none; }
+}
+.loom-tools-toggle {
+  flex: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 38px;
+  padding: 0 9px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-md);
+  background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 50%, var(--dsw-alias-button-elevated-fill, var(--dsw-alias-bg-base)));
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+  box-sizing: border-box;
+  transition:
+    background 150ms var(--ds-ease-in-out),
+    color 150ms var(--ds-ease-in-out),
+    border-color 150ms var(--ds-ease-in-out);
+}
+.loom-tools-toggle-collapsed {
+  background: var(--dsw-alias-button-elevated-fill, var(--dsw-alias-bg-base));
+  color: var(--dsw-alias-label-secondary);
+}
+.loom-tools-toggle:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+.loom-tools-toggle:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+.loom-tools-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-label-tertiary);
+  transition: transform 180ms var(--ds-ease-in-out), color 150ms var(--ds-ease-in-out);
+}
+.loom-tools-toggle:hover .loom-tools-chevron {
+  color: var(--dsw-alias-label-secondary);
+}
+.loom-tools-toggle-collapsed .loom-tools-chevron {
+  transform: rotate(180deg);
+}
+.loom-tools-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  border: 1px solid var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10px;
+  line-height: 14px;
+  font-weight: 600;
+  text-align: center;
+  box-sizing: border-box;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  pointer-events: none;
+}
 
-   The metrics come from the shipped browser's own search (ui-workspace's
-   WorkspaceBrowser.module.css) and NOT from the Input atom. That atom is built
-   for dialog forms — 32px tall, a filled bg-layer-1 surface, a 12px radius,
-   14px text — so in the sidebar it was the only opaque box in a column whose
-   whole language is "transparent at rest, filled on hover", and it read as a
-   heavier foreign object than the tree it filters.
-
-   What is deliberately NOT copied is that control's two-state geometry: there a
-   28px icon-only button expands into a 30px bordered field with a negative
-   inline margin. Loom's search is always open, so only the resting metrics
-   apply and nothing may move on hover.
-
-   ALIGNMENT — everything is measured from the sidebar's own 4px padding, so
-   this control sits on the same axes as the tree beneath it:
-
-     group / session leading slot   4 + 6       = 10px
-     search icon slot               4 + 6       = 10px   <- same axis
-     group name text                10 + 16 + 6 = 32px
-     search text                    10 + 16 + 6 = 32px   <- same axis
-
-   The previous version measured 4.5 / 11.5 / 32.5 instead. Two causes, both
-   worth keeping in mind because neither is visible in a screenshot of the
-   control alone:
-
-     - a transparent hairline BORDER keeps layout stable across hover but still
-       offsets everything INSIDE it by half a pixel. An outline with a negative
-       offset draws the same hairline without entering the layout.
-     - the 28px icon box was copied from the shipped ICON-ONLY BUTTON, where it
-       is correct. In an always-open field it overran the 27px content box and
-       pushed the text off the tree's text axis. */
+.loom-sidebar {
+  flex: none;
+  max-height: 100cqh;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 4px 0 8px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+  line-height: 20px;
+}
+.loom-sidebar-top {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+}
+.loom-sidebar-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding-bottom: 12px;
+}
 .loom-search {
   flex: none;
-  display: flex; align-items: center; gap: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   box-sizing: border-box;
-  width: 100%; height: 28px;
-  margin: 0 0 8px; padding: 0 4px 0 6px;
+  height: 32px;
+  margin: 0 var(--dsh-sidebar-paint-inset, 3px) 8px;
+  padding: 0 4px 0 calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px));
   border: none;
-  border-radius: var(--dsw-radius-sm);
-  background: transparent;
+  border-radius: var(--dsw-radius-md);
+  background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 55%, transparent);
   color: var(--dsw-alias-label-secondary);
-  /* Drawn inside the box and OUT of the layout flow. A transparent border keeps
-     layout stable too, but still offsets everything inside it by half a pixel —
-     which is what put this control on a different axis from the tree. */
-  outline: 0.5px solid transparent;
+  outline: 0.5px solid var(--dsw-alias-border-l3);
   outline-offset: -0.5px;
-  transition: outline-color 150ms var(--ds-ease-in-out);
+  transition:
+    background 150ms var(--ds-ease-in-out),
+    outline-color 150ms var(--ds-ease-in-out);
 }
-/* The hairline appears only on approach, so the resting state stays flat. */
-.loom-search:hover,
-.loom-search:focus-within { outline-color: var(--dsw-alias-border-l4); }
-/* The same 16px leading slot the tree rows use, so this glyph centres on the
-   same axis as every chevron below it. The shipped control's 28px icon box
-   belongs to its icon-only BUTTON, and copying it here overran the 27px content
-   box while pushing the text off the tree's text axis. */
+.loom-search:hover { outline-color: var(--dsw-alias-border-l4); }
+.loom-search:focus-within {
+  background: var(--dsw-alias-bg-base);
+  outline-color: var(--dsw-alias-state-business-primary);
+}
 .loom-search-icon {
-  flex: none; display: inline-flex; align-items: center; justify-content: center;
-  width: 16px; height: 16px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
   color: var(--dsw-alias-label-tertiary);
 }
 .loom-search-input {
-  flex: 1; width: 0; min-width: 0;
-  border: none; outline: none; background: transparent;
-  font-size: 13px; line-height: 18px;
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 13px;
+  line-height: 18px;
   color: var(--dsw-alias-label-primary);
 }
 .loom-search-input::placeholder { color: var(--dsw-alias-label-tertiary); }
 .loom-search-clear, .loom-search-entry {
-  flex: none; display: inline-flex; align-items: center; justify-content: center;
-  width: 20px; height: 20px; padding: 0;
-  border: none; border-radius: var(--dsw-radius-sm);
-  background: transparent; cursor: pointer;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  cursor: pointer;
   color: var(--dsw-alias-label-secondary);
 }
 .loom-search-clear:hover,
-.loom-search-entry:not(:disabled):hover { background: var(--dsw-alias-interactive-bg-hover); }
-.loom-search-entry { width: 24px; height: 24px; }
+.loom-search-entry:not(:disabled):hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
 .loom-search-entry:disabled { opacity: .55; cursor: default; }
+
+/* 2B: three-way icon segmented tabs below the search bar. */
+.loom-tabs {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  margin: 0 var(--dsh-sidebar-paint-inset, 3px) 6px;
+  padding: 2px;
+  border-radius: var(--dsw-radius-md);
+  background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 60%, transparent);
+}
+.loom-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 4px;
+  border: none;
+  border-radius: calc(var(--dsw-radius-md) - 2px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background 150ms var(--ds-ease-in-out),
+    color 150ms var(--ds-ease-in-out),
+    box-shadow 150ms var(--ds-ease-in-out);
+}
+.loom-tab:hover { color: var(--dsw-alias-label-primary); }
+.loom-tab-active {
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.loom-tab-glyph {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.loom-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.loom-tab-count {
+  flex: none;
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 400;
+  color: var(--dsw-alias-label-tertiary);
+}
+.loom-tab-active .loom-tab-count { color: var(--dsw-alias-label-secondary); }
+
+.loom-tab-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 26px;
+  margin-bottom: 2px;
+  padding: 0 6px 0 var(--dsh-sidebar-row-padding, 12px);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+}
+.loom-tab-bar-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.loom-tab-bar-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.loom-tab-action-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+.loom-tab-action-btn:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+.loom-switch-hint {
+  display: inline-flex;
+  align-items: center;
+  margin: 4px 0 0;
+  padding: 4px 8px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-state-business-primary);
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+}
+.loom-switch-hint:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .loom-advanced { height: 100%; overflow: auto; color: var(--dsw-alias-label-primary); }
 .loom-advanced-inner {
   width: min(100%, 820px); margin: auto; padding: clamp(18px, 4vw, 44px); box-sizing: border-box;
@@ -703,88 +919,28 @@ const STYLES = `
   border-radius: 3px; padding: 0 1px;
 }
 
-/* The three rulers of this tree, all measured from the sidebar's own edge:
-     the section twisty   sits at 4 + 2             =  6px
-     the group slot       starts at 4 + 6           = 10px, centred on 18px
-     the children's guide is placed AT that centre  = 18px
-   Every extra padding between those points was dead space on the left, which
-   is what made the collapsed tree look indented for no reason. */
-/* ── the section band ────────────────────────────────────────────────
-   A section header is a BAND, not a row. Three things separate it from the
-   list beneath it — a hairline above, the space that rule buys, and the
-   letter-spacing that makes the label read as a caption.
-   It deliberately does NOT compete on size with its contents. The earlier
-   version put the root of the tree at the same 14px as its leaves and tried
-   to separate them by weight alone, which at CJK stroke density is close to
-   invisible; 12px is the caption size, and 14px every row below it. */
-.loom-section-head {
-  display: flex; align-items: center; gap: 2px;
-  margin-top: 16px; padding: 6px 0 2px;
-  border-top: 0.5px solid var(--dsw-alias-border-l3);
-}
-/* A band is a HEADING, so its space belongs below the rule, not above it. The
-   old split was 22px above (16 margin + 6 padding) and 0px below, which made
-   every band read as a footer of the group above it instead of the heading of
-   the group beneath — the clearest spacing fault in this panel.
-
-   The first band opens the panel directly under the search field, so it takes
-   neither the rule nor the full gap. Selected by an explicit class rather than
-   :first-of-type, which NEVER MATCHED: the search field is also a div, so the
-   first .loom-section-head is not the first div of its type, and the rule that
-   was supposed to suppress this one band's rule fired on all three. */
-.loom-section-head-first { margin-top: 2px; padding-top: 0; border-top: none; }
-.loom-section-title {
-  flex: 1; min-width: 0;
-  display: flex; align-items: center; gap: 6px;
-  height: 24px; padding: 0 2px;
-  border: none; border-radius: 6px;
-  background: transparent;
-  color: var(--dsw-alias-label-tertiary);
-  cursor: pointer; text-align: left;
-  font-size: 12px; line-height: 20px; font-weight: 600;
-  letter-spacing: .04em;
-}
-.loom-section-title:hover { color: var(--dsw-alias-label-primary); }
-.loom-section-count { font-weight: 500; letter-spacing: 0; }
-/* A band's own actions. NOT the loom-actions class: that one is hidden until
-   its ROW is hovered, which is right for a row whose timestamp it replaces and
-   wrong for a section heading — the one control that starts a conversation
-   would be invisible at rest. The 项目 and 工作区 bands have always shown their
-   plus, so this only makes the third band match them.
-   (Never write a backtick in this block — see the note at the top.) */
-.loom-section-actions { flex: none; display: inline-flex; align-items: center; gap: 12px; }
-
-/* ONE twisty, always visible.
-   An earlier version swapped a type icon for the twisty on hover. That read as
-   flicker: the glyph changed under the pointer, so the row's identity and its
-   collapsed state were BOTH unclear at the moment you were aiming at it. It
-   also needed an icon per level, and the ones that exist are ambiguous — a
-   folder with a plus for "projects" reads as "add", and a folder for both
-   项目 and 工作区 separates nothing.
-   A glyph that holds still is worth more than one that says two things. */
-.loom-twisty {
-  flex: none; display: inline-flex; align-items: center; justify-content: center;
-  width: 16px; height: 16px;
-  transition: transform 150ms var(--ds-ease-in-out);
-}
-.loom-twisty-collapsed { transform: rotate(-90deg); }
-
+/* ── L2 group rows & L3 session rows (DSH 0.3 native geometry) ───────────
+   Every row uses the host's 32px height, --dsh-sidebar-paint-inset clip trick,
+   and --dsh-sidebar-row-padding so hover fills align edge-to-edge with DSH's
+   native SidebarRoot rows.
+   NO BACKTICKS ANYWHERE IN THIS STYLESHEET TEMPLATE LITERAL. */
 .loom-group { display: flex; flex-direction: column; }
 .loom-group-head {
-  display: flex; align-items: center; gap: 6px;
-  height: 34px; padding: 0 6px;
-  border-radius: 8px; cursor: pointer; user-select: none;
+  display: flex; align-items: center; gap: var(--dsh-sidebar-label-gap, 6px);
+  height: 32px;
+  padding-inline: calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px));
+  border-inline: var(--dsh-sidebar-paint-inset, 3px) solid transparent;
+  border-radius: var(--dsw-radius-md, 8px);
+  background-clip: padding-box;
+  cursor: pointer; user-select: none;
+  color: var(--dsw-alias-label-primary);
 }
-.loom-group-head:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.loom-group-head:hover { background-color: var(--dsw-alias-interactive-bg-hover); }
 .loom-group-name {
   flex: 1; min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: 14px; line-height: 20px;
+  font-size: 13.5px; line-height: 20px; font-weight: 500;
 }
-/* The projects claiming this folder, at the caption step (12px) so it reads as
-   an annotation on the row rather than a second name competing with it. It
-   shrinks before the name does — the name identifies the row, this only
-   qualifies it — and disappears when there is no room at all. */
 .loom-claimed {
   flex: 0 1 auto; min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -793,57 +949,66 @@ const STYLES = `
 }
 .loom-group-head:hover .loom-claimed { display: none; }
 
-/* The 16px leading slot every row in the shipped browser has. It is what the
-   twisty, the status dot, and the indent all align to. */
+/* Leading 16px icon slot on L2 group rows: shows type glyph at rest (layers
+   for projects, folder for workspaces) and swaps to the collapse chevron on
+   hover/focus/menu-open, matching DSH 0.3 native Rows.module.css. */
 .loom-slot {
-  flex: none; width: 16px; height: 20px;
+  flex: none; width: 16px; height: 16px;
   display: inline-flex; align-items: center; justify-content: center;
   color: var(--dsw-alias-label-tertiary);
 }
-.loom-twisty { flex: none; display: inline-flex; transition: transform 150ms var(--ds-ease-in-out); }
+.loom-group-glyph { display: inline-flex; align-items: center; justify-content: center; }
+.loom-group-chevron {
+  display: none; align-items: center; justify-content: center;
+  transition: transform 150ms var(--ds-ease-in-out);
+}
+.loom-group-head:hover .loom-group-glyph,
+.loom-group-head:focus-visible .loom-group-glyph,
+.loom-group-head.loom-menu-open .loom-group-glyph { display: none; }
+.loom-group-head:hover .loom-group-chevron,
+.loom-group-head:focus-visible .loom-group-chevron,
+.loom-group-head.loom-menu-open .loom-group-chevron { display: inline-flex; }
 .loom-twisty-collapsed { transform: rotate(-90deg); }
 
-/* Sessions hang off their group: indented to the twisty's centre (16px) and
-   joined to it by a hairline, so membership is visible rather than implied. */
-.loom-children {
-  display: flex; flex-direction: column;
-  margin-left: 14px; padding-left: 7px;
-  border-left: 1px solid var(--dsw-alias-border-l2);
-}
-
-/* The 聊天 section has no group level, so its sessions hang directly off the
-   SECTION and indent to that section's twisty centre (14px) rather than a
-   group's (18px).
-   Without this they rendered at the section's own level, the same depth as a
-   group header — reading as siblings of 聊天 rather than as its contents, and
-   making this the one place in the panel where a session sat at depth 0. */
-.loom-children-section { margin-left: 10px; }
+/* Children container: clean indent without a heavy vertical guide line. */
+.loom-children { display: flex; flex-direction: column; }
+.loom-children .loom-row { --loom-indent: 12px; }
+.loom-children-flat { display: flex; flex-direction: column; }
+.loom-children-flat .loom-row { --loom-indent: 0px; }
 
 .loom-row {
-  display: flex; align-items: center; gap: 0;
-  width: 100%; height: 32px; padding: 0 6px;
-  border: none; border-radius: 8px;
-  background: transparent; color: var(--dsw-alias-label-primary);
+  display: flex; align-items: center; gap: 6px;
+  width: 100%; height: 32px;
+  padding-inline-start: calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px) + var(--loom-indent, 0px));
+  padding-inline-end: calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px));
+  border: none;
+  border-inline: var(--dsh-sidebar-paint-inset, 3px) solid transparent;
+  border-radius: var(--dsw-radius-md, 8px);
+  background: transparent; background-clip: padding-box;
+  color: var(--dsw-alias-label-secondary);
   cursor: pointer; text-align: left; user-select: none;
-  font-size: 14px; line-height: 20px;
+  font-size: 13.5px; line-height: 20px;
 }
 .loom-row:hover,
-.loom-row-current { background: var(--dsw-alias-interactive-bg-hover); }
-/* The session step is the QUIET one. A group name and a session title were the
-   same colour, leaving weight alone to separate them - the weakest cue in the
-   whole panel, and at 14px CJK weight barely reads. */
-.loom-sidebar .loom-row { color: var(--dsw-alias-label-secondary); }
-.loom-sidebar .loom-row-current,
-.loom-sidebar .loom-row:hover { color: var(--dsw-alias-label-primary); }
+.loom-row-current {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+.loom-running-dot {
+  flex: none; width: 10px; height: 16px;
+  display: inline-flex; align-items: center; justify-content: center;
+}
 .loom-title {
-  flex: 1; min-width: 0; margin: 0 6px 0 4px;
+  flex: 1; min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.loom-time { flex: none; font-size: 12px; line-height: 20px; color: var(--dsw-alias-label-tertiary); }
+.loom-time {
+  flex: none; font-size: 12px; line-height: 20px;
+  color: var(--dsw-alias-label-tertiary);
+}
 
-/* Actions are bare 16px glyphs at gap 12, and they TAKE THE TIMESTAMP'S PLACE
-   so a row never reflows as the pointer crosses it. */
-.loom-actions { display: none; align-items: center; gap: 12px; flex: none; }
+/* Actions take the timestamp slot on hover/focus so the row never reflows. */
+.loom-actions { display: none; align-items: center; gap: 8px; flex: none; }
 .loom-row:hover .loom-actions,
 .loom-row:focus-within .loom-actions,
 .loom-group-head:hover .loom-actions,
@@ -851,50 +1016,43 @@ const STYLES = `
 .loom-row:hover .loom-time,
 .loom-group-head:hover .loom-time { display: none; }
 
-/* AN OPEN MENU PINS ITS OWN ANCHOR. Without this the row menu is unreachable
-   with a real pointer, and the failure looks like "delete does nothing".
-   The row Menu is portaled, so the host re-measures the anchor every
-   animation frame and positions the list from that rect. The ellipsis lives in
-   .loom-actions, which is display: none unless the row is hovered — so the
-   moment the pointer travels from the ellipsis down to the dropdown, the state
-   is lost, the anchor collapses to 0x0, and the list is clamped to the overlay
-   margin: it teleports to the viewport's top-left corner and the
-   close-on-pointer-leave grace then closes it. The pointer can never catch it.
-   The host's own rows solve exactly this the same way — a state class that keeps
-   the actions laid out while the menu is open (Rows.module.css:
-   .projectRow.menuOpen .rowActions { display: inline-flex }, fed by the
-   menuOpen state in Rows.tsx). Loom had no such class.
-   NO BACKTICKS IN THIS COMMENT: the whole stylesheet is one template literal,
-   and a stray one ends it early — a mistake this file has made before. */
+/* An open portaled menu must pin its own anchor so the dropdown does not
+   collapse or teleport when the pointer leaves the row. */
 .loom-row.loom-menu-open .loom-actions,
 .loom-group-head.loom-menu-open .loom-actions { display: inline-flex; }
-/* Pinning the anchor is not enough on its own: the row must keep the WHOLE
-   hover appearance it had when the menu opened. A returned claim badge would
-   change the row's content width and shift the anchor sideways — menu and all —
-   and a returned timestamp would push the actions out from under the pointer.
-   No backticks here either, for the reason stated above. */
 .loom-group-head.loom-menu-open .loom-claimed,
 .loom-row.loom-menu-open .loom-time,
 .loom-group-head.loom-menu-open .loom-time { display: none; }
 .loom-row.loom-menu-open,
-.loom-group-head.loom-menu-open { background: var(--dsw-alias-interactive-bg-hover); }
+.loom-group-head.loom-menu-open {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
 .loom-icon-btn {
   flex: none; display: inline-flex; align-items: center; justify-content: center;
-  width: 16px; height: 16px; padding: 0; border: none; border-radius: 4px;
+  width: 20px; height: 20px; padding: 0; border: none; border-radius: 5px;
   background: transparent; color: var(--dsw-alias-label-tertiary); cursor: pointer;
 }
-.loom-icon-btn:hover { color: var(--dsw-alias-label-primary); }
+.loom-icon-btn:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
 
 .loom-more {
-  height: 28px; padding: 0 8px;
-  border: none; border-radius: 6px;
+  height: 28px;
+  padding-inline-start: calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px) + 12px);
+  padding-inline-end: calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px));
+  border: none; border-radius: var(--dsw-radius-md, 8px);
   background: transparent; color: var(--dsw-alias-label-tertiary);
   cursor: pointer; text-align: left;
   font-size: 12px; line-height: 20px;
 }
 .loom-more:hover { color: var(--dsw-alias-label-primary); }
-.loom-empty-section { padding: 2px 8px; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 20px; }
-.loom-warn-note { padding: 2px 8px; color: var(--dsw-alias-state-warn-primary); font-size: 12px; line-height: 20px; }
+.loom-empty-section {
+  padding: 8px calc(var(--dsh-sidebar-row-padding, 12px));
+  color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 18px;
+}
+.loom-warn-note {
+  padding: 4px calc(var(--dsh-sidebar-row-padding, 12px));
+  color: var(--dsw-alias-state-warn-primary); font-size: 12px; line-height: 18px;
+}
 
 /* The migration dialog: a target picker plus the plan it will execute. The plan
    is a LIST because each line is a separate promise about what will and will
@@ -1393,15 +1551,52 @@ function RowMenu({ items, onSelect, label, onOpenChange }) {
   });
 }
 
+const STORAGE_KEYS = {
+  toolsCollapsed: 'dsh-loom:tools-collapsed',
+  activeTab: 'dsh-loom:active-tab',
+  collapsedGroups: 'dsh-loom:collapsed-groups',
+  expandedGroups: 'dsh-loom:expanded-groups',
+};
+
+function readStorage(key, fallback) {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return fallback;
+    const raw = window.localStorage.getItem(key);
+    return raw === null ? fallback : raw;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStorage(key, value) {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(key, String(value));
+  } catch {
+    // Storage may be unavailable or full; ignore so UI interaction never throws.
+  }
+}
+
+function readSetStorage(key) {
+  try {
+    const raw = readStorage(key, null);
+    if (raw === null) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.filter(v => typeof v === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function writeSetStorage(key, set) {
+  writeStorage(key, JSON.stringify([...set]));
+}
+
 /**
  * One session row — the selectable conversation inside a section.
  *
  * A `div` with `role="treeitem"`, not a `button`: the row contains its own
  * ellipsis button, and a button inside a button is invalid.
- *
- * The menu is the shipped shape — ONE ellipsis opening rename / fork / archive.
- * Two inline glyphs (what this had) is neither the shipped affordance nor
- * enough room for the third verb.
  */
 function SessionRow({ summary, current, onClick, onRename, onFork, onArchive, onMigrate, t }) {
   const title = summary.displayTitle || t('untitled');
@@ -1440,8 +1635,8 @@ function SessionRow({ summary, current, onClick, onRename, onFork, onArchive, on
       }
     },
   },
-    h('span', { className: 'loom-slot' },
-      summary.running === true ? h(StateDot, { state: 'ongoing', size: 10 }) : null),
+    summary.running === true && h('span', { className: 'loom-running-dot' },
+      h(StateDot, { state: 'ongoing', size: 8 })),
     h('span', { className: 'loom-title' }, title),
 
     settled && h('span', { className: 'loom-time' }, sessionTime(summary, t)),
@@ -1461,8 +1656,12 @@ function SessionRow({ summary, current, onClick, onRename, onFork, onArchive, on
   );
 }
 
-/** A collapsible group row: its own twisty, name, actions, and session list. */
-function LoomGroup({ row, actions, menu, isCollapsed, isExpanded, onToggleCollapse, onToggleExpand, onOpen, onNew, onRename, onFork, onArchive, onMigrate, currentId, claimedBy, t }) {
+/** A collapsible group row: type icon at rest, collapse chevron on hover, name, actions, and session list. */
+function LoomGroup({
+  row, kind = 'workspace', actions, menu, isCollapsed, isExpanded,
+  onToggleCollapse, onToggleExpand, onOpen, onNew, onRename, onFork, onArchive, onMigrate,
+  currentId, claimedBy, t,
+}) {
   const open = !isCollapsed;
   const showAll = isExpanded;
   const PREVIEW = 4;
@@ -1472,20 +1671,29 @@ function LoomGroup({ row, actions, menu, isCollapsed, isExpanded, onToggleCollap
   // See the stylesheet note on `.loom-menu-open`: an open menu must pin the
   // actions it is anchored to, or the anchor collapses as the pointer leaves.
   const [menuOpen, setMenuOpen] = React.useState(false);
+  const GroupIcon = kind === 'project' ? IconLayersOutlineRegular : IconFolderCloseRegular;
 
   return h('div', { className: 'loom-group' },
     h('div', {
       className: menuOpen ? 'loom-group-head loom-menu-open' : 'loom-group-head',
       role: 'treeitem',
+      tabIndex: 0,
       'aria-expanded': open,
       onClick: () => onToggleCollapse(row.key),
+      onKeyDown: event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          onToggleCollapse(row.key);
+        }
+      },
     },
-      // The twisty lives in the same 16px slot every row uses, which is what
-      // the session list indents to and the guide line aligns under. It stays
-      // put: see the note above on why the hover swap was removed.
       h('span', { className: 'loom-slot' },
-        h('span', { className: open ? 'loom-twisty' : 'loom-twisty loom-twisty-collapsed' },
-          h(IconChevronDownOutlineRegular, { size: 14 }))),
+        h('span', { className: 'loom-group-glyph', 'aria-hidden': 'true' },
+          h(GroupIcon, { size: 14 })),
+        h('span', {
+          className: open ? 'loom-group-chevron' : 'loom-group-chevron loom-twisty-collapsed',
+          'aria-hidden': 'true',
+        }, h(IconChevronDownOutlineRegular, { size: 14 }))),
       h('span', { className: 'loom-group-name' }, row.title),
       // A folder a project claims STAYS in this section — a folder is never
       // exclusive to a project — so the row says where else it appears instead
@@ -1614,9 +1822,132 @@ function PanelSeatProbe({ usePanelInfo, onChange }) {
   return null;
 }
 
+/**
+ * Isolates DSH 0.3's optional `useSectionScroller` hook in its own component
+ * so its presence or absence never changes the parent sidebar's hook count.
+ */
+function SectionScrollerProbe({ useSectionScroller, onBind }) {
+  const result = useSectionScroller();
+  const bind = typeof result?.bindScrollerRef === 'function' ? result.bindScrollerRef : undefined;
+  React.useEffect(() => {
+    onBind(bind);
+    return () => onBind(undefined);
+  }, [bind, onBind]);
+  return null;
+}
+
+/**
+ * Scheme A: Collapsible top plugin toolbar (`sidebar.panellist`).
+ *
+ * Registered as a `sidebar.session.action` HOC. In wide mode it places a compact
+ * toggle button beside "New Session" that collapses `[data-sidebar-scrollport] > nav`
+ * via a `data-loom-tools-collapsed="true"` attribute, persisting the state in
+ * localStorage. In the 56px rail (`wide !== true`) or when no nav items exist,
+ * it returns `children` unchanged.
+ */
+function createToolsCollapseAction(ctx) {
+  const fallbackTranslate = localTranslate(ctx);
+
+  return function ToolsCollapseAction(props) {
+    const { children, wide, t: seatT } = props ?? {};
+    const t = typeof seatT === 'function' ? seatT : fallbackTranslate;
+    const [collapsed, setCollapsed] = React.useState(
+      () => readStorage(STORAGE_KEYS.toolsCollapsed, 'false') === 'true',
+    );
+    const [navCount, setNavCount] = React.useState(0);
+
+    React.useEffect(() => {
+      if (typeof document === 'undefined') return undefined;
+
+      const findScrollport = () => document.querySelector('[data-sidebar-scrollport]');
+      const findNav = scrollport => {
+        if (!scrollport) return null;
+        for (const child of scrollport.children) {
+          if (child.tagName === 'NAV') return child;
+        }
+        return null;
+      };
+
+      const sync = () => {
+        const scrollport = findScrollport();
+        const nav = findNav(scrollport);
+        const count = nav ? nav.children.length : 0;
+        setNavCount(count);
+        if (scrollport) {
+          if (wide === true && collapsed && count > 0) {
+            scrollport.setAttribute('data-loom-tools-collapsed', 'true');
+          } else {
+            scrollport.removeAttribute('data-loom-tools-collapsed');
+          }
+        }
+      };
+
+      sync();
+
+      if (typeof MutationObserver !== 'function') {
+        return () => {
+          const scrollport = findScrollport();
+          if (scrollport) scrollport.removeAttribute('data-loom-tools-collapsed');
+        };
+      }
+
+      const observer = new MutationObserver(sync);
+      const scrollport = findScrollport();
+      if (scrollport) {
+        observer.observe(scrollport, { childList: true, subtree: true });
+      } else if (document.body) {
+        observer.observe(document.body, { childList: true, subtree: true });
+      }
+
+      return () => {
+        observer.disconnect();
+        const current = findScrollport();
+        if (current) current.removeAttribute('data-loom-tools-collapsed');
+      };
+    }, [wide, collapsed]);
+
+    if (wide !== true) return children ?? null;
+
+    const toggle = () => {
+      setCollapsed(current => {
+        const next = !current;
+        writeStorage(STORAGE_KEYS.toolsCollapsed, next ? 'true' : 'false');
+        return next;
+      });
+    };
+
+    const label = navCount > 0
+      ? interpolate(t(collapsed ? 'expandToolsCount' : 'collapseToolsCount'), { count: navCount })
+      : t(collapsed ? 'expandTools' : 'collapseTools');
+
+    const badgeText = navCount > 99 ? '99+' : String(navCount);
+    const button = h('button', {
+      type: 'button',
+      className: collapsed ? 'loom-tools-toggle loom-tools-toggle-collapsed' : 'loom-tools-toggle',
+      'aria-expanded': !collapsed,
+      'aria-label': label,
+      onClick: toggle,
+    },
+      h(IconCordisPluginOutlineRegular, { size: 15 }),
+      h('span', { className: 'loom-tools-chevron', 'aria-hidden': 'true' },
+        h(IconChevronUpOutlineRegular, { size: 11 })),
+      collapsed && h('span', { className: 'loom-tools-badge', 'aria-hidden': 'true' }, badgeText));
+
+    return h(React.Fragment, null,
+      children,
+      navCount > 0 && (Tooltip
+        ? h(Tooltip, { label, delayMs: 350, side: 'bottom' }, button)
+        : button),
+    );
+  };
+}
+
+const VALID_TABS = new Set(['projects', 'workspaces', 'chats']);
+
 function LoomSidebar({
   projects, snapshot, sessionState, panelActive, t,
   manifestReady = true,
+  bindScrollerRef,
   onOpenSession, onStartSession, onNewProject, onEditProject, onDeleteProject,
   onPreflightProject,
   onRenameSession, onForkSession, onArchiveSession, onMigrateSession,
@@ -1624,8 +1955,17 @@ function LoomSidebar({
   chatsCwd, onNewChat, onSetChatsCwd, onAdvancedSearch, searchEntryLabel,
 }) {
   const [query, setQuery] = React.useState('');
-  const [collapsed, setCollapsed] = React.useState(() => new Set());
-  const [expanded, setExpanded] = React.useState(() => new Set());
+  const [activeTab, setActiveTabState] = React.useState(() => {
+    const saved = readStorage(STORAGE_KEYS.activeTab, 'projects');
+    return VALID_TABS.has(saved) ? saved : 'projects';
+  });
+  const [collapsed, setCollapsed] = React.useState(() => readSetStorage(STORAGE_KEYS.collapsedGroups));
+  const [expanded, setExpanded] = React.useState(() => readSetStorage(STORAGE_KEYS.expandedGroups));
+
+  const setActiveTab = React.useCallback(tab => {
+    setActiveTabState(tab);
+    writeStorage(STORAGE_KEYS.activeTab, tab);
+  }, []);
 
   // The current Session is DERIVED, never read off the store: `SessionListState`
   // has no `current` field, so `sessionState.current` was always `undefined` and
@@ -1639,15 +1979,6 @@ function LoomSidebar({
 
   const needle = query.trim().toLowerCase();
   const keep = summary => needle === '' || String(summary.displayTitle ?? '').toLowerCase().includes(needle);
-  // A query keeps a group when the group itself matches, or when any of its
-  // sessions does — so searching a project name still shows its sessions.
-  //
-  // With NO query the list is returned COMPLETE. An earlier version filtered out
-  // every row whose session list was empty, which is wrong in two ways once a
-  // claimed folder is in play: a claimed folder legitimately lists no sessions
-  // (they live under the project), and an empty project is still a project the
-  // user made. Both vanished from the section that exists to list them — the
-  // exact disappearance this section's rule was changed to prevent.
   const narrow = rows => (needle === ''
     ? rows
     : rows
@@ -1659,20 +1990,32 @@ function LoomSidebar({
   const workspaceRows = narrow(derived.workspaceRows);
   const chatSessions = derived.chatSessions.filter(keep);
   const searched = needle !== '';
-  const nothing = searched && projectRows.length === 0 && workspaceRows.length === 0 && chatSessions.length === 0;
 
-  const toggle = setter => key => setter(current => {
+  const togglePersisted = (setter, storageKey) => key => setter(current => {
     const next = new Set(current);
     if (next.has(key)) next.delete(key);
     else next.add(key);
+    writeSetStorage(storageKey, next);
     return next;
   });
-  const toggleCollapse = toggle(setCollapsed);
-  const toggleExpand = toggle(setExpanded);
+  const toggleCollapse = togglePersisted(setCollapsed, STORAGE_KEYS.collapsedGroups);
+  const toggleExpand = togglePersisted(setExpanded, STORAGE_KEYS.expandedGroups);
 
-  const group = row => h(LoomGroup, {
+  const tabs = [
+    { id: 'projects', label: t('sectionProjects'), icon: IconLayersOutlineRegular, count: projectRows.length },
+    { id: 'workspaces', label: t('sectionWorkspaces'), icon: IconFolderCloseRegular, count: workspaceRows.length },
+    { id: 'chats', label: t('sectionChats'), icon: IconNewChatOutlineRegular, count: chatSessions.length },
+  ];
+
+  const activeTabMeta = tabs.find(item => item.id === activeTab) ?? tabs[0];
+  const otherMatches = searched
+    ? tabs.filter(item => item.id !== activeTab && item.count > 0)
+    : [];
+
+  const renderProjectRow = row => h(LoomGroup, {
     key: row.key,
     row,
+    kind: 'project',
     isCollapsed: collapsed.has(row.key),
     isExpanded: expanded.has(row.key),
     onToggleCollapse: toggleCollapse,
@@ -1683,10 +2026,37 @@ function LoomSidebar({
     onFork: onForkSession,
     onArchive: onArchiveSession,
     onMigrate: onMigrateSession,
-    // A workspace is the shell's own object, so its verbs are the shell's:
-    // rename and delete. Delete unregisters the Workspace without touching
-    // Sessions or files, so it is not styled as destructive data loss — but it
-    // does remove the entry, so the menu marks it danger.
+    currentId: derived.highlighted,
+    t,
+    menu: {
+      label: t('projectActions'),
+      items: [
+        { id: 'preflight', label: t('preflight'), icon: h(IconListPenOutlineRegular, null) },
+        { id: 'edit', label: t('edit'), icon: h(IconEditOutlineRegular, null) },
+        { id: 'delete', label: t('delete'), icon: h(IconTrashOutlineRegular, null), danger: true },
+      ],
+      onSelect: id => {
+        if (id === 'preflight') onPreflightProject(row.project);
+        if (id === 'edit') onEditProject(row.project);
+        if (id === 'delete') onDeleteProject(row.project);
+      },
+    },
+  });
+
+  const renderWorkspaceRow = row => h(LoomGroup, {
+    key: row.key,
+    row,
+    kind: 'workspace',
+    isCollapsed: collapsed.has(row.key),
+    isExpanded: expanded.has(row.key),
+    onToggleCollapse: toggleCollapse,
+    onToggleExpand: toggleExpand,
+    onOpen: onOpenSession,
+    onNew: target => onStartSession(target.startWorkspaceId),
+    onRename: onRenameSession,
+    onFork: onForkSession,
+    onArchive: onArchiveSession,
+    onMigrate: onMigrateSession,
     menu: {
       label: t('workspaceActions'),
       items: [
@@ -1703,163 +2073,81 @@ function LoomSidebar({
     t,
   });
 
-  // A section is collapsible in its own right, so a user who only wants the
-  // workspace list can put the other two away.
-  const [hiddenSections, setHiddenSections] = React.useState(() => new Set());
-  const toggleSection = toggle(setHiddenSections);
-
-  const sectionHead = (id, label, count, action, first = false) => {
-    const open = !hiddenSections.has(id);
-    return h('div', {
-      className: first ? 'loom-section-head loom-section-head-first' : 'loom-section-head',
-    },
+  const tabBarAction = () => {
+    if (activeTab === 'projects') {
+      return h('button', {
+        type: 'button',
+        className: 'loom-icon-btn',
+        title: t('newProject'),
+        'aria-label': t('newProject'),
+        onClick: onNewProject,
+      }, h(IconPlusOutlineRegular, { size: 15 }));
+    }
+    if (activeTab === 'workspaces') {
+      return h('button', {
+        type: 'button',
+        className: 'loom-icon-btn',
+        title: t('newWorkspace'),
+        'aria-label': t('newWorkspace'),
+        onClick: onNewWorkspace,
+      }, h(IconPlusOutlineRegular, { size: 15 }));
+    }
+    return h('span', { className: 'loom-tab-bar-actions' },
       h('button', {
         type: 'button',
-        className: 'loom-section-title',
-        'aria-expanded': open,
-        title: label,
-        onClick: () => toggleSection(id),
-      },
-        h('span', { className: open ? 'loom-twisty' : 'loom-twisty loom-twisty-collapsed' },
-          h(IconChevronDownOutlineRegular, { size: 14 })),
-        h('span', null, label),
-        count > 0 && h('span', { className: 'loom-section-count' }, String(count)),
-      ),
-      action ?? null,
-    );
+        className: 'loom-icon-btn',
+        title: chatsCwd === undefined ? t('newChat') : `${t('newChat')} — ${chatsCwd}`,
+        'aria-label': t('newChat'),
+        onClick: () => onNewChat(),
+      }, h(IconPlusOutlineRegular, { size: 15 })),
+      h(RowMenu, {
+        label: t('chatsFolder'),
+        items: [
+          { id: 'set', label: t('setChatsFolder'), icon: h(IconEditOutlineRegular, null) },
+          ...chatsCwd === undefined
+            ? []
+            : [{ id: 'clear', label: t('clearChatsFolder'), icon: h(IconTrashOutlineRegular, null), danger: true }],
+        ],
+        onSelect: id => {
+          if (id === 'set') onSetChatsCwd('pick');
+          if (id === 'clear') onSetChatsCwd('clear');
+        },
+      }));
   };
 
-  /** A section's body, or nothing when the section is collapsed. */
-  const sectionBody = (id, render) => (hiddenSections.has(id) ? null : render());
-
-  return h('div', { className: 'loom-sidebar' },
-    h('div', { className: 'loom-search' },
-      h('span', { className: 'loom-search-icon' }, h(IconSearchOutlineRegular, { size: 14 })),
-      h('input', {
-        type: 'search',
-        className: 'loom-search-input',
-        value: query,
-        placeholder: t('searchPlaceholder'),
-        'aria-label': t('searchPlaceholder'),
-        onChange: event => setQuery(event.target.value),
-        // Escape clears rather than leaving the field with stale text, matching
-        // how the shipped search behaves.
-        onKeyDown: event => { if (event.key === 'Escape') setQuery(''); },
-      }),
-      // The clear affordance only exists once there is something to clear, so
-      // the resting field stays as quiet as a plain label.
-      query.length > 0 && h('button', {
-        type: 'button',
-        className: 'loom-search-clear',
-        'aria-label': t('clearSearch'),
-        onClick: () => setQuery(''),
-      }, h(IconCloseOutlineRegular, { size: 12 })),
-      onAdvancedSearch && h('button', {
-        type: 'button',
-        className: 'loom-search-entry',
-        disabled: !manifestReady,
-        title: searchEntryLabel,
-        'aria-label': searchEntryLabel,
-        onClick: () => onAdvancedSearch(query, derived.projectRows.filter(row =>
-          row.sessions.some(session => session.id === derived.current)).map(row => row.project.id)),
-      }, h(IconSlidersTwoOutlineRegular ?? IconSearchOutlineRegular, { size: 14 })),
-    ),
-
-    nothing && h('div', { className: 'loom-empty-section' }, t('noMatches')),
-
-    sectionHead('projects', t('sectionProjects'), projectRows.length,
-      h('button', {
-        type: 'button', className: 'loom-icon-btn',
-        title: t('newProject'), 'aria-label': t('newProject'), onClick: onNewProject,
-      }, h(IconPlusOutlineRegular, { size: 16 })), true),
-
-    sectionBody('projects', () => (projectRows.length === 0
-      ? h('div', { className: 'loom-empty-section' }, t('noProjects'))
-      : projectRows.map(row => h(LoomGroup, {
-          key: row.key,
-          row,
-          isCollapsed: collapsed.has(row.key),
-          isExpanded: expanded.has(row.key),
-          onToggleCollapse: toggleCollapse,
-          onToggleExpand: toggleExpand,
-          onOpen: onOpenSession,
-          onNew: target => onStartSession(target.startWorkspaceId),
-          onRename: onRenameSession,
-          onFork: onForkSession,
-          onArchive: onArchiveSession,
-          onMigrate: onMigrateSession,
-          currentId: derived.highlighted,
-          t,
-          // One ellipsis, matching the shipped row affordance. The preflight lives
-          // here because it is a verb on a project, not a place to navigate to.
-          menu: {
-            label: t('projectActions'),
-            items: [
-              { id: 'preflight', label: t('preflight'), icon: h(IconListPenOutlineRegular, null) },
-              { id: 'edit', label: t('edit'), icon: h(IconEditOutlineRegular, null) },
-              { id: 'delete', label: t('delete'), icon: h(IconTrashOutlineRegular, null), danger: true },
-            ],
-            onSelect: id => {
-              if (id === 'preflight') onPreflightProject(row.project);
-              if (id === 'edit') onEditProject(row.project);
-              if (id === 'delete') onDeleteProject(row.project);
-            },
-          },
-        })))),
-
-    sectionHead('workspaces', t('sectionWorkspaces'), workspaceRows.length,
-      h('button', {
-        type: 'button', className: 'loom-icon-btn',
-        title: t('newWorkspace'), 'aria-label': t('newWorkspace'), onClick: onNewWorkspace,
-      }, h(IconPlusOutlineRegular, { size: 16 }))),
-    sectionBody('workspaces', () => (workspaceRows.length === 0
-      ? h('div', { className: 'loom-empty-section' }, t('noWorkspaces'))
-      : workspaceRows.map(group))),
-
-    sectionHead('chats', t('sectionChats'), chatSessions.length,
-      // A section that lists conversations must be able to start one. This is
-      // the ONE section whose sessions have no group row above them (they hang
-      // directly off the band), so the group renderer's own `+` never reaches
-      // them — 项目 and 工作区 each had an entry point and 聊天 had none at all.
-      // The shipped browser has the same gap in its Ungrouped bucket, which
-      // makes "there is nowhere to click" look intended rather than missing.
-      h('span', { className: 'loom-section-actions' },
-        h('button', {
+  const renderActiveContent = () => {
+    if (searched && activeTabMeta.count === 0) {
+      if (otherMatches.length === 0) {
+        return h('div', { className: 'loom-empty-section' }, t('noMatches'));
+      }
+      return h('div', { className: 'loom-empty-section' },
+        h('div', null, t('noMatchesInTab')),
+        ...otherMatches.map(other => h('button', {
+          key: other.id,
           type: 'button',
-          className: 'loom-icon-btn',
-          title: chatsCwd === undefined ? t('newChat') : `${t('newChat')} — ${chatsCwd}`,
-          'aria-label': t('newChat'),
-          onClick: () => onNewChat(),
-        }, h(IconPlusOutlineRegular, { size: 16 })),
-        // The default folder is a property of this section, so it is edited
-        // from the section rather than from a settings surface elsewhere.
-        h(RowMenu, {
-          label: t('chatsFolder'),
-          items: [
-            { id: 'set', label: t('setChatsFolder'), icon: h(IconEditOutlineRegular, null) },
-            ...chatsCwd === undefined
-              ? []
-              : [{ id: 'clear', label: t('clearChatsFolder'), icon: h(IconTrashOutlineRegular, null), danger: true }],
-          ],
-          onSelect: id => {
-            // Two DISTINCT verbs, named rather than signalled by an argument's
-            // presence: an `undefined` argument would mean both "ask the user
-            // to pick" and "clear it", and the two would be one refactor apart
-            // from swapping places.
-            if (id === 'set') onSetChatsCwd('pick');
-            if (id === 'clear') onSetChatsCwd('clear');
-          },
-        }))),
-    sectionBody('chats', () => (chatSessions.length === 0
-      // The empty state names where a new chat will actually go, so the `+`
-      // above it is not the only clue about what it does.
+          className: 'loom-switch-hint',
+          onClick: () => setActiveTab(other.id),
+        }, interpolate(t('switchToMatches'), { tab: other.label, count: other.count }))));
+    }
+
+    if (activeTab === 'projects') {
+      return projectRows.length === 0
+        ? h('div', { className: 'loom-empty-section' }, t('noProjects'))
+        : projectRows.map(renderProjectRow);
+    }
+
+    if (activeTab === 'workspaces') {
+      return workspaceRows.length === 0
+        ? h('div', { className: 'loom-empty-section' }, t('noWorkspaces'))
+        : workspaceRows.map(renderWorkspaceRow);
+    }
+
+    return chatSessions.length === 0
       ? h('div', { className: 'loom-empty-section' },
           chatsCwd === undefined
             ? `${t('noChats')} · ${t('chatsFolderHint')}`
             : `${t('noChats')} · ${t('chatsFolder')}：${chatsCwd}`)
-      // Same container a group uses for its sessions, so a chat is drawn as a
-      // CHILD of its section rather than as a sibling of the section header.
-      : h('div', { className: 'loom-children loom-children-section' },
+      : h('div', { className: 'loom-children-flat' },
           chatSessions.map(summary => h(SessionRow, {
             key: summary.id,
             summary,
@@ -1870,7 +2158,68 @@ function LoomSidebar({
             onArchive: onArchiveSession,
             onMigrate: onMigrateSession,
             t,
-          }))))),
+          })));
+  };
+
+  return h('div', { className: 'loom-sidebar' },
+    h('div', { className: 'loom-sidebar-top' },
+      h('div', { className: 'loom-search' },
+        h('span', { className: 'loom-search-icon' }, h(IconSearchOutlineRegular, { size: 14 })),
+        h('input', {
+          type: 'search',
+          className: 'loom-search-input',
+          value: query,
+          placeholder: t('searchPlaceholder'),
+          'aria-label': t('searchPlaceholder'),
+          onChange: event => setQuery(event.target.value),
+          onKeyDown: event => { if (event.key === 'Escape') setQuery(''); },
+        }),
+        query.length > 0 && h('button', {
+          type: 'button',
+          className: 'loom-search-clear',
+          'aria-label': t('clearSearch'),
+          onClick: () => setQuery(''),
+        }, h(IconCloseOutlineRegular, { size: 12 })),
+        onAdvancedSearch && h('button', {
+          type: 'button',
+          className: 'loom-search-entry',
+          disabled: !manifestReady,
+          title: searchEntryLabel,
+          'aria-label': searchEntryLabel,
+          onClick: () => onAdvancedSearch(query, derived.projectRows.filter(row =>
+            row.sessions.some(session => session.id === derived.current)).map(row => row.project.id)),
+        }, h(IconSlidersTwoOutlineRegular ?? IconSearchOutlineRegular, { size: 14 })),
+      ),
+
+      h('div', { className: 'loom-tabs', role: 'tablist' },
+        tabs.map(tab => {
+          const active = tab.id === activeTab;
+          return h('button', {
+            key: tab.id,
+            type: 'button',
+            role: 'tab',
+            'aria-selected': active,
+            className: active ? 'loom-tab loom-tab-active' : 'loom-tab',
+            title: `${tab.label} (${tab.count})`,
+            onClick: () => setActiveTab(tab.id),
+          },
+            h('span', { className: 'loom-tab-glyph', 'aria-hidden': 'true' },
+              h(tab.icon, { size: 14 })),
+            h('span', { className: 'loom-tab-label' }, tab.label),
+            h('span', { className: 'loom-tab-count' }, String(tab.count)));
+        })),
+
+      h('div', { className: 'loom-tab-bar' },
+        h('span', { className: 'loom-tab-bar-label' },
+          `${activeTabMeta.label} · ${activeTabMeta.count}`),
+        tabBarAction()),
+    ),
+
+    h('div', {
+      className: 'loom-sidebar-scroll',
+      role: 'tabpanel',
+      ref: bindScrollerRef,
+    }, renderActiveContent()),
   );
 }
 
@@ -2138,7 +2487,7 @@ function MigrateModal({ sessionId, sessionTitle, snapshot, bridge, t, onClose, o
  */
 function LoomSidebarHost({ bridge, ctx, search }) {
   /** Mounted only once both seats are known to exist, so its hooks are unconditional. */
-  function LoomSidebarSeated({ useWorkspaces, useSessions, usePanelInfo, bridge, ctx, t }) {
+  function LoomSidebarSeated({ useWorkspaces, useSessions, usePanelInfo, useSectionScroller, bridge, ctx, t }) {
     const snapshot = useWorkspaces(state => state);
     const sessionState = useSessions(state => state);
     const sessionsPending = sessionState?.phase === 'pending';
@@ -2168,6 +2517,10 @@ function LoomSidebarHost({ bridge, ctx, search }) {
     // `PanelSeatProbe`: calling the seat here would change THIS component's hook
     // order whenever the seat came or went, and React answers that with a throw.
     const [panelActive, setPanelActive] = React.useState(false);
+    const [bindScrollerRef, setBindScrollerRef] = React.useState(undefined);
+    const handleBindScroller = React.useCallback(bind => {
+      setBindScrollerRef(() => (typeof bind === 'function' ? bind : undefined));
+    }, []);
     const [manifest, setManifest] = React.useState(undefined);
     /**
      * The same manifest, always current.
@@ -2370,6 +2723,8 @@ function LoomSidebarHost({ bridge, ctx, search }) {
     return h(React.Fragment, null,
       usePanelInfo !== undefined
         && h(PanelSeatProbe, { usePanelInfo, onChange: setPanelActive }),
+      useSectionScroller !== undefined
+        && h(SectionScrollerProbe, { useSectionScroller, onBind: handleBindScroller }),
       error.length > 0 && h('div', { className: 'loom-empty-section loom-warn' }, error),
       notice.length > 0 && h('div', { className: 'loom-empty-section loom-muted' }, notice),
       sessionsPending && !sessionState?.ids?.length
@@ -2382,6 +2737,7 @@ function LoomSidebarHost({ bridge, ctx, search }) {
         snapshot,
         sessionState,
         panelActive,
+        bindScrollerRef,
         t,
         onAdvancedSearch: search && ((query, currentProjects) => search.open(query, projects, currentProjects)),
         searchEntryLabel: t('advancedSearch'),
@@ -2607,7 +2963,7 @@ function LoomSidebarHost({ bridge, ctx, search }) {
    * probe is not mounted), so no hook order depends on it.
    */
   return function LoomSidebarBound(props) {
-    const { useWorkspaces, useSessions, usePanelInfo, t: seatT } = props ?? {};
+    const { useWorkspaces, useSessions, usePanelInfo, useSectionScroller, t: seatT } = props ?? {};
     if (typeof useWorkspaces !== 'function' || typeof useSessions !== 'function') return null;
     return h(LoomSidebarSeated, {
       useWorkspaces,
@@ -2616,6 +2972,7 @@ function LoomSidebarHost({ bridge, ctx, search }) {
       // live here and its hook count differed from the real seat's, so a seat
       // that appeared later reshaped the caller's hook list and crashed it.
       usePanelInfo: typeof usePanelInfo === 'function' ? usePanelInfo : undefined,
+      useSectionScroller: typeof useSectionScroller === 'function' ? useSectionScroller : undefined,
       bridge,
       ctx,
       // The panel owns its dictionaries, so a missing seat still translates.
@@ -2696,9 +3053,26 @@ function apply(ctx) {
       stack: String(error?.stack ?? '').slice(0, 1200),
     });
   }
+
+  // Scheme A: Top plugin toolbar collapse button beside "New Session".
+  // DSH `hoc` slots require an explicit `id` option in `ctx.slots.register`.
+  try {
+    ctx.slots.inject('sidebar.session.action', contribute(ctx, bridge, 'sidebar.session.action',
+      { name: 'sidebar.session.action', id: 'dsh-loom:tools-collapse', locale: NS },
+      createToolsCollapseAction(ctx)));
+    report(bridge, { event: 'inject', slot: 'sidebar.session.action', ok: true });
+  } catch (error) {
+    report(bridge, {
+      event: 'inject',
+      slot: 'sidebar.session.action',
+      ok: false,
+      message: String(error?.message ?? error),
+      stack: String(error?.stack ?? '').slice(0, 1200),
+    });
+  }
 }
 
 module.exports = {
   LoomSidebar, LoomSidebarHost, MigrateModal, PreflightModal, PreflightPanel, ProjectEditor,
-  apply, createBridge, deriveSections, inject, name, renderPlanText,
+  apply, createBridge, createToolsCollapseAction, deriveSections, inject, name, renderPlanText,
 };
