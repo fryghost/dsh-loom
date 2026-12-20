@@ -199,3 +199,52 @@ test('a member with only instructions is counted as contributing', () => {
   assert.deepEqual(silentIds, []);
   assert.equal(plan.summary.silentMemberCount, 1);
 });
+
+test('plan folders expose member roles and set windowsProcessNote when multiple folders are writable on win32', () => {
+  const mixedProject = {
+    id: 'p-mixed',
+    title: 'Mixed',
+    members: [
+      { workspaceId: 'ws-a', role: 'writable' },
+      { workspaceId: 'ws-b', role: 'writable' },
+      { workspaceId: 'ws-c', role: 'readonly' },
+    ],
+  };
+  const mixedPaths = {
+    'ws-a': 'C:/work/alpha',
+    'ws-b': 'C:/work/beta',
+    'ws-c': 'C:/work/docs',
+  };
+  const plan = buildContextPlan({
+    project: mixedProject,
+    pathsByWorkspaceId: mixedPaths,
+    skillsByRoot: {},
+    rootStates: {},
+    instructions: [],
+    sandboxMode: 'workspace-write',
+    activeWorkspaceId: 'ws-a',
+    additionalWritableRoots: ['C:/work/beta'],
+    platform: 'win32',
+  });
+
+  assert.deepEqual(plan.folders.map(f => [f.workspaceId, f.role]), [
+    ['ws-a', 'writable'],
+    ['ws-b', 'writable'],
+    ['ws-c', 'readonly'],
+  ]);
+  assert.equal(plan.writeBoundary.writable, 'selected-members');
+  assert.equal(plan.writeBoundary.windowsProcessNote, true);
+
+  const macPlan = buildContextPlan({
+    project: mixedProject,
+    pathsByWorkspaceId: mixedPaths,
+    skillsByRoot: {},
+    rootStates: {},
+    instructions: [],
+    sandboxMode: 'workspace-write',
+    activeWorkspaceId: 'ws-a',
+    additionalWritableRoots: ['C:/work/beta'],
+    platform: 'darwin',
+  });
+  assert.equal(macPlan.writeBoundary.windowsProcessNote, undefined);
+});

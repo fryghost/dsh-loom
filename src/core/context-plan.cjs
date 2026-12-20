@@ -184,6 +184,7 @@ function buildContextPlan(input = {}) {
         ? names[member.workspaceId]
         : normalizePath(base).split('/').pop() || base,
       path: base,
+      role: roleById.get(member.workspaceId) ?? 'writable',
       status: statuses[member.workspaceId] ?? (base ? 'ready' : 'unresolved'),
       skillCount: 0,
       instructionCount: 0,
@@ -287,6 +288,9 @@ function buildContextPlan(input = {}) {
       writeBoundary.writable = 'selected-members';
       writeBoundary.summaryKey = 'writeSelectedFolders';
       writeBoundary.summary = '启动目录及配置的其他可写路径内的文件夹可写。';
+      if (input.platform === 'win32') {
+        writeBoundary.windowsProcessNote = true;
+      }
     }
   }
 

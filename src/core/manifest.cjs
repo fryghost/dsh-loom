@@ -172,7 +172,7 @@ function normalizeMember(raw) {
  * @param selectedWorkspaceIds - the ids the editor has checked, in display order.
  * @returns members, in `selectedWorkspaceIds` order.
  */
-function mergeMembers(previous, selectedWorkspaceIds) {
+function mergeMembers(previous, selectedWorkspaceIds, rolesByWorkspaceId) {
   const previousById = new Map();
   for (const member of Array.isArray(previous) ? previous : []) {
     const normalized = normalizeMember(member);
@@ -181,9 +181,14 @@ function mergeMembers(previous, selectedWorkspaceIds) {
     }
   }
 
+  const hasRoleOverrides = isPlainObject(rolesByWorkspaceId);
   return uniqueStrings(selectedWorkspaceIds).map(workspaceId => {
     const kept = previousById.get(workspaceId);
-    return kept === undefined ? { workspaceId, role: ROLE_WRITABLE } : kept;
+    const base = kept === undefined ? { workspaceId, role: ROLE_WRITABLE } : kept;
+    if (!hasRoleOverrides || !Object.prototype.hasOwnProperty.call(rolesByWorkspaceId, workspaceId)) {
+      return base;
+    }
+    return { ...base, role: normalizeRole(rolesByWorkspaceId[workspaceId]) };
   });
 }
 

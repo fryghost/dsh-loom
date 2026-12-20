@@ -375,3 +375,19 @@ test('the edited members survive a round trip through the manifest rules', () =>
   assert.equal(read[1].missing, true, 'the unresolvable member is reported, not dropped');
 });
 
+test('mergeMembers applies explicit role overrides while preserving notes and untouched members', () => {
+  const previous = [
+    { workspaceId: 'ws-a', role: 'writable', note: 'main repo' },
+    { workspaceId: 'ws-b', role: 'readonly', note: 'docs' },
+  ];
+  const updated = mergeMembers(previous, ['ws-a', 'ws-b', 'ws-c'], {
+    'ws-a': 'readonly',
+    'ws-c': 'readonly',
+  });
+  assert.deepEqual(updated, [
+    { workspaceId: 'ws-a', role: 'readonly', note: 'main repo' },
+    { workspaceId: 'ws-b', role: 'readonly', note: 'docs' },
+    { workspaceId: 'ws-c', role: 'readonly' },
+  ]);
+});
+

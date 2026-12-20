@@ -96,7 +96,7 @@ var require_manifest = __commonJS({
         ...note.length > 0 ? { note } : {}
       };
     }
-    function mergeMembers2(previous, selectedWorkspaceIds) {
+    function mergeMembers2(previous, selectedWorkspaceIds, rolesByWorkspaceId) {
       const previousById = /* @__PURE__ */ new Map();
       for (const member of Array.isArray(previous) ? previous : []) {
         const normalized = normalizeMember(member);
@@ -104,9 +104,14 @@ var require_manifest = __commonJS({
           previousById.set(normalized.workspaceId, normalized);
         }
       }
+      const hasRoleOverrides = isPlainObject(rolesByWorkspaceId);
       return uniqueStrings(selectedWorkspaceIds).map((workspaceId) => {
         const kept = previousById.get(workspaceId);
-        return kept === void 0 ? { workspaceId, role: ROLE_WRITABLE } : kept;
+        const base = kept === void 0 ? { workspaceId, role: ROLE_WRITABLE } : kept;
+        if (!hasRoleOverrides || !Object.prototype.hasOwnProperty.call(rolesByWorkspaceId, workspaceId)) {
+          return base;
+        }
+        return { ...base, role: normalizeRole(rolesByWorkspaceId[workspaceId]) };
       });
     }
     function normalizeManifest(raw, options = {}) {
@@ -750,6 +755,7 @@ var dictionaries = {
     writeAll: "\u6309\u9ED8\u8BA4\u6743\u9650\uFF0C\u6240\u6709\u9879\u76EE\u6587\u4EF6\u5939\u53EF\u5199",
     writeOneFolder: "\u6309\u9ED8\u8BA4\u6587\u4EF6\u6743\u9650\uFF0C\u4EC5\u300C{name}\u300D\u53EF\u5199",
     writeSelectedFolders: "\u6309\u9ED8\u8BA4\u6587\u4EF6\u6743\u9650\uFF0C{names}\u53EF\u5199",
+    writeWindowsProcessNote: "Windows \u8BF4\u660E\uFF1A\u989D\u5916\u53EF\u5199\u76EE\u5F55\u5BF9\u6587\u4EF6\u5DE5\u5177\u751F\u6548\uFF1B\u6C99\u7BB1\u5316\u7EC8\u7AEF\u547D\u4EE4\u4ECD\u9650\u542F\u52A8\u76EE\u5F55\u3002",
     writeNone: "\u6309\u9ED8\u8BA4\u6743\u9650\uFF0C\u6240\u6709\u9879\u76EE\u6587\u4EF6\u5939\u53EA\u8BFB",
     writeUnknown: "\u672A\u80FD\u786E\u8BA4\u9ED8\u8BA4\u5199\u5165\u8303\u56F4",
     projectSkillCount: "\u9879\u76EE\u6280\u80FD {count} \u4E2A",
@@ -776,6 +782,15 @@ var dictionaries = {
     role: "\u89D2\u8272",
     writable: "\u53EF\u5199",
     readonly: "\u53EA\u8BFB",
+    projectReadonly: "\u9879\u76EE\u53EA\u8BFB",
+    toggleRoleHint: "\u70B9\u51FB\u5207\u6362\u53EF\u5199 / \u53EA\u8BFB",
+    instructionModeLabel: "\u5144\u5F1F\u76EE\u5F55\u89C4\u5219\u6CE8\u5165",
+    instructionModeIndex: "\u6309\u9700\u7D22\u5F15\uFF08\u63A8\u8350\uFF09",
+    instructionModeInline: "\u9996\u8F6E\u5168\u6587",
+    instructionModeHint: "\u6309\u9700\u7D22\u5F15\u53EA\u5728\u9996\u8F6E\u63D0\u4F9B\u8DEF\u5F84\u6E05\u5355\uFF0C\u907F\u514D\u8DE8\u4ED3\u89C4\u5219\u51B2\u7A81\uFF1B\u9996\u8F6E\u5168\u6587\u4F1A\u5C06\u5144\u5F1F\u76EE\u5F55\u7684 AGENTS.md / CLAUDE.md \u5E26\u4F5C\u7528\u57DF\u6CE8\u5165\uFF08\u53D7\u5B57\u8282\u9884\u7B97\u9650\u5236\uFF09\u3002",
+    deleteProjectTitle: "\u5220\u9664\u9879\u76EE",
+    deleteProjectConfirm: "\u786E\u5B9A\u5220\u9664\u9879\u76EE\u300C{title}\u300D\u5417\uFF1F\u4EC5\u79FB\u9664\u9879\u76EE\u5206\u7EC4\uFF0C\u4E0D\u4F1A\u5220\u9664\u672C\u5730\u6587\u4EF6\u5939\u6216\u5386\u53F2\u4F1A\u8BDD\u3002",
+    confirmDelete: "\u786E\u8BA4\u5220\u9664",
     missing: "\u5DF2\u5931\u8054",
     missingHint: "\u8BE5\u6587\u4EF6\u5939\u5F53\u524D\u65E0\u6CD5\u89E3\u6790\uFF1B\u9879\u76EE\u4ECD\u4FDD\u7559\u6B64\u6210\u5458\u3002",
     copyPlan: "\u590D\u5236\u7ED3\u679C",
@@ -926,6 +941,7 @@ var dictionaries = {
     writeAll: "Default permissions allow writing to all project folders",
     writeOneFolder: "Default file permissions allow writing only to \u201C{name}\u201D",
     writeSelectedFolders: "Default file permissions allow writing to {names}",
+    writeWindowsProcessNote: "Windows note: extra writable folders apply to file tools only; sandboxed shell commands remain scoped to the starting folder.",
     writeNone: "All project folders are read-only under default permissions",
     writeUnknown: "Could not confirm default write access",
     projectSkillCount: "Project skills {count}",
@@ -952,6 +968,15 @@ var dictionaries = {
     role: "Role",
     writable: "writable",
     readonly: "read-only",
+    projectReadonly: "project read-only",
+    toggleRoleHint: "Click to toggle writable / read-only",
+    instructionModeLabel: "Sibling instruction mode",
+    instructionModeIndex: "On-demand index (recommended)",
+    instructionModeInline: "Inline on first turn",
+    instructionModeHint: "On-demand index lists sibling rule paths on turn 1 to avoid cross-repo conflicts; inline mode embeds scoped AGENTS.md / CLAUDE.md bodies within a byte budget.",
+    deleteProjectTitle: "Delete project",
+    deleteProjectConfirm: "Delete project \u201C{title}\u201D? Only the project grouping is removed; local folders and session history stay untouched.",
+    confirmDelete: "Delete",
     missing: "unresolved",
     missingHint: "This folder cannot be resolved right now; the membership is kept.",
     copyPlan: "Copy results",
@@ -1204,6 +1229,39 @@ var STYLES = `
   flex: none;
   color: var(--dsw-alias-label-tertiary);
   font-size: 12px; line-height: 20px;
+}
+.loom-pick-role-btn {
+  flex: none;
+  appearance: none;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-secondary);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  padding: 0 7px;
+  font: inherit;
+  font-size: 11px; line-height: 18px;
+  cursor: pointer;
+}
+.loom-pick-role-btn:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+.loom-pick-role-btn-ro {
+  color: var(--dsw-alias-state-warn-primary);
+  border-color: var(--dsw-alias-border-l2);
+}
+.loom-mode-options {
+  display: flex; flex-wrap: wrap; gap: 14px;
+  font-size: 13px; line-height: 20px;
+}
+.loom-mode-option {
+  display: inline-flex; align-items: center; gap: 6px;
+  cursor: pointer;
+}
+.loom-preflight-note {
+  margin-top: 4px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px; line-height: 18px;
 }
 .loom-pick-path {
   font-size: 12px; line-height: 18px;
@@ -1849,7 +1907,13 @@ function preflightFolderAccess(folder, plan, t) {
   if (folder.status !== "ready") return preflightFolderStatus(folder, t);
   const mode = plan.writeBoundary.writable;
   if (mode === "unknown") return t("writeUnknown");
-  return mode === "all-members" || plan.writeBoundary.writableWorkspaceIds?.includes(folder.workspaceId) ? t("writable") : t("readonly");
+  if (mode === "all-members" || plan.writeBoundary.writableWorkspaceIds?.includes(folder.workspaceId)) {
+    return t("writable");
+  }
+  if (folder.role === "readonly" && mode !== "none") {
+    return t("projectReadonly");
+  }
+  return t("readonly");
 }
 function preflightSkillSource(source, foldersById, t) {
   return foldersById.get(source.workspaceId)?.name ?? t("otherSkillSource");
@@ -1889,7 +1953,12 @@ function PreflightPanel({ plan, t, onRefresh, busy, failure }) {
       h("dt", null, t("startFolder")),
       h("dd", null, start),
       h("dt", null, t("writeScope")),
-      h("dd", null, writeScope)
+      h(
+        "dd",
+        null,
+        writeScope,
+        plan.writeBoundary?.windowsProcessNote && h("div", { className: "loom-preflight-note" }, t("writeWindowsProcessNote"))
+      )
     ),
     h(
       "div",
@@ -2002,6 +2071,18 @@ function renderPlanText(plan, t) {
 function ProjectEditor({ project, workspaces, onSave, onClose, t }) {
   const [title, setTitle] = React.useState(project?.title ?? "");
   const [selected, setSelected] = React.useState(() => new Set((project?.members ?? []).map((m) => m.workspaceId)));
+  const [rolesById, setRolesById] = React.useState(() => {
+    const map = {};
+    for (const member of project?.members ?? []) {
+      if (typeof member?.workspaceId === "string" && member.workspaceId.length > 0) {
+        map[member.workspaceId] = member.role === "readonly" ? "readonly" : "writable";
+      }
+    }
+    return map;
+  });
+  const [instructionMode, setInstructionMode] = React.useState(
+    project?.instructionMode === "inline" ? "inline" : "index"
+  );
   const [defaultId, setDefaultId] = React.useState(project?.defaultWorkspaceId ?? "");
   const [error, setError] = React.useState("");
   const rows = React.useMemo(() => {
@@ -2037,16 +2118,23 @@ function ProjectEditor({ project, workspaces, onSave, onClose, t }) {
     });
     setError("");
   };
+  const toggleRole = (workspaceId) => {
+    setRolesById((current) => {
+      const existing = current[workspaceId] ?? "writable";
+      return { ...current, [workspaceId]: existing === "readonly" ? "writable" : "readonly" };
+    });
+  };
   const save = () => {
     const trimmed = title.trim();
     if (trimmed.length === 0) return setError(t("needName"));
     if (selected.size === 0) return setError(t("needFolder"));
-    const members = mergeMembers(project?.members, [...selected]);
+    const members = mergeMembers(project?.members, [...selected], rolesById);
     onSave({
       id: project?.id ?? `loom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
       title: trimmed,
       members,
-      defaultWorkspaceId: selected.has(defaultId) ? defaultId : members[0]?.workspaceId
+      defaultWorkspaceId: selected.has(defaultId) ? defaultId : members[0]?.workspaceId,
+      ...instructionMode === "inline" ? { instructionMode: "inline" } : {}
     });
     onClose();
   };
@@ -2092,54 +2180,98 @@ function ProjectEditor({ project, workspaces, onSave, onClose, t }) {
         "div",
         { className: "loom-picker" },
         // The whole row is a label, so clicking anywhere toggles membership —
-        // only the radio is a separate target.
-        rows.map((row) => h(
-          "label",
-          {
-            key: row.workspaceId,
-            className: row.missing ? "loom-pick loom-pick-missing" : "loom-pick"
-          },
-          h("input", {
-            type: "checkbox",
-            checked: selected.has(row.workspaceId),
-            onChange: () => toggle(row.workspaceId)
-          }),
-          h(
-            "span",
-            { className: "loom-pick-text" },
-            h(
-              "span",
-              { className: "loom-pick-name" },
-              h("span", { className: "loom-pick-title", title: row.title }, row.title),
-              // The role is shown, never edited: this dialog edits membership,
-              // and a role rewritten here is how `readonly` members were lost.
-              h("span", { className: "loom-pick-role" }, roleLabel(t, row.role))
-            ),
-            h("span", {
-              className: "loom-pick-path",
-              title: row.missing ? t("missingHint") : row.path
-            }, row.missing ? t("missingHint") : row.path)
-          ),
-          // The starting folder is a per-project preference, not a rank: it
-          // never privileges one folder during discovery. It only appears for a
-          // member, because a folder that is not in the project cannot be its
-          // starting point — a disabled radio on every row was pure noise.
-          selected.has(row.workspaceId) && h(
-            "span",
+        // role button and default-start radio stop propagation so they act independently.
+        rows.map((row) => {
+          const isSelected = selected.has(row.workspaceId);
+          const currentRole = rolesById[row.workspaceId] ?? row.role;
+          return h(
+            "label",
             {
-              className: "loom-pick-default",
-              title: t("defaultStart")
+              key: row.workspaceId,
+              className: row.missing ? "loom-pick loom-pick-missing" : "loom-pick"
             },
             h("input", {
-              type: "radio",
-              name: "loom-default",
-              checked: defaultId === row.workspaceId,
-              onChange: () => setDefaultId(row.workspaceId)
+              type: "checkbox",
+              checked: isSelected,
+              onChange: () => toggle(row.workspaceId)
             }),
-            t("defaultStart")
-          )
-        ))
+            h(
+              "span",
+              { className: "loom-pick-text" },
+              h(
+                "span",
+                { className: "loom-pick-name" },
+                h("span", { className: "loom-pick-title", title: row.title }, row.title),
+                isSelected ? h("button", {
+                  type: "button",
+                  className: currentRole === "readonly" ? "loom-pick-role-btn loom-pick-role-btn-ro" : "loom-pick-role-btn",
+                  title: t("toggleRoleHint"),
+                  "aria-label": `${row.title}: ${roleLabel(t, currentRole)}`,
+                  onClick: (event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    toggleRole(row.workspaceId);
+                  }
+                }, roleLabel(t, currentRole)) : h("span", { className: "loom-pick-role" }, roleLabel(t, currentRole))
+              ),
+              h("span", {
+                className: "loom-pick-path",
+                title: row.missing ? t("missingHint") : row.path
+              }, row.missing ? t("missingHint") : row.path)
+            ),
+            // The starting folder is a per-project preference, not a rank: it
+            // never privileges one folder during discovery. It only appears for a
+            // member, because a folder that is not in the project cannot be its
+            // starting point — a disabled radio on every row was pure noise.
+            isSelected && h(
+              "span",
+              {
+                className: "loom-pick-default",
+                title: t("defaultStart")
+              },
+              h("input", {
+                type: "radio",
+                name: "loom-default",
+                checked: defaultId === row.workspaceId,
+                onChange: () => setDefaultId(row.workspaceId)
+              }),
+              t("defaultStart")
+            )
+          );
+        })
       )
+    ),
+    h(
+      "div",
+      { className: "loom-field" },
+      h("div", { className: "loom-field-label" }, t("instructionModeLabel")),
+      h(
+        "div",
+        { className: "loom-mode-options", role: "radiogroup", "aria-label": t("instructionModeLabel") },
+        h(
+          "label",
+          { className: "loom-mode-option" },
+          h("input", {
+            type: "radio",
+            name: "loom-instruction-mode",
+            checked: instructionMode === "index",
+            onChange: () => setInstructionMode("index")
+          }),
+          t("instructionModeIndex")
+        ),
+        h(
+          "label",
+          { className: "loom-mode-option" },
+          h("input", {
+            type: "radio",
+            name: "loom-instruction-mode",
+            checked: instructionMode === "inline",
+            onChange: () => setInstructionMode("inline")
+          }),
+          t("instructionModeInline")
+        )
+      ),
+      h("div", { className: "loom-muted" }, t("instructionModeHint"))
     ),
     error.length > 0 && h("div", { className: "loom-warn-note" }, error)
   );
@@ -3079,6 +3211,7 @@ function LoomSidebarHost({ bridge, ctx, search }) {
     const [error, setError] = React.useState("");
     const [notice, setNotice] = React.useState("");
     const [editing, setEditing] = React.useState(null);
+    const [deleting, setDeleting] = React.useState(null);
     const [renaming, setRenaming] = React.useState(null);
     const [preflighting, setPreflighting] = React.useState(null);
     const [migrating, setMigrating] = React.useState(null);
@@ -3212,9 +3345,7 @@ function LoomSidebarHost({ bridge, ctx, search }) {
         },
         onNewProject: () => setEditing({}),
         onEditProject: (project) => setEditing(project),
-        onDeleteProject: (project) => {
-          void put({ projects: projects.filter((item) => item.id !== project.id) });
-        },
+        onDeleteProject: (project) => setDeleting(project),
         onPreflightProject: (project) => setPreflighting(project),
         // The 聊天 section's own entry point and its default folder.
         chatsCwd,
@@ -3327,6 +3458,26 @@ function LoomSidebarHost({ bridge, ctx, search }) {
         },
         onClose: () => setEditing(null),
         t
+      }),
+      deleting !== null && h(Modal, {
+        open: true,
+        onClose: () => setDeleting(null),
+        title: t("deleteProjectTitle"),
+        closeLabel: t("cancel"),
+        description: interpolate(t("deleteProjectConfirm"), { title: deleting.title }),
+        footer: h(
+          React.Fragment,
+          null,
+          h(Button, { variant: "outline", onClick: () => setDeleting(null) }, t("cancel")),
+          h(Button, {
+            variant: "primary",
+            onClick: () => {
+              const target = deleting;
+              setDeleting(null);
+              void put({ projects: projects.filter((item) => item.id !== target.id) });
+            }
+          }, t("confirmDelete"))
+        )
       }),
       migrating !== null && h(MigrateModal, {
         sessionId: migrating.id,

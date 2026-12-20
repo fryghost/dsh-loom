@@ -492,6 +492,7 @@ function createRpcHandler(ctx, dshHome, invalidateSkillCatalog = () => {}) {
               ? [...await configuredWritableFolders(sandboxPolicy), ...sessionGrantedRoots]
               : [],
             activeWorkspaceId,
+            platform: process.platform,
           });
           return { ok: true, value: { plan } };
         }
