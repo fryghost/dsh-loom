@@ -46,6 +46,21 @@ const ROLE_READONLY = 'readonly';
 
 const ROLES = [ROLE_WRITABLE, ROLE_READONLY];
 
+/**
+ * How sibling instruction files (`AGENTS.md` / `CLAUDE.md`) enter runtime context.
+ *
+ * - `'index'` (default, Option A): inject full project topology + a compact
+ *   sibling instruction index (paths & sizes) so the model reads on demand with
+ *   zero cross-repo rule pollution.
+ * - `'inline'` (opt-in, Option B): inline scoped sibling instruction bodies
+ *   within a byte budget.
+ *
+ * Additive optional field — does not bump {@link SCHEMA_VERSION}.
+ */
+const INSTRUCTION_MODE_INDEX = 'index';
+const INSTRUCTION_MODE_INLINE = 'inline';
+const INSTRUCTION_MODES = [INSTRUCTION_MODE_INDEX, INSTRUCTION_MODE_INLINE];
+
 function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -102,6 +117,16 @@ function normalizeTitle(value, fallback) {
 
 function normalizeRole(value) {
   return ROLES.includes(value) ? value : ROLE_WRITABLE;
+}
+
+function normalizeInstructionMode(value) {
+  return INSTRUCTION_MODES.includes(value) ? value : undefined;
+}
+
+function projectInstructionMode(project) {
+  return project?.instructionMode === INSTRUCTION_MODE_INLINE
+    ? INSTRUCTION_MODE_INLINE
+    : INSTRUCTION_MODE_INDEX;
 }
 
 /**
@@ -214,6 +239,8 @@ function normalizeManifest(raw, options = {}) {
       ? rawProject.defaultWorkspaceId
       : members[0]?.workspaceId;
 
+    const instructionMode = normalizeInstructionMode(rawProject.instructionMode);
+
     seenProjectIds.add(id);
     projects.push({
       id,
@@ -222,6 +249,7 @@ function normalizeManifest(raw, options = {}) {
         ? member
         : { ...member, missing: true })),
       ...defaultWorkspaceId === undefined ? {} : { defaultWorkspaceId },
+      ...instructionMode === undefined ? {} : { instructionMode },
       createdAt: typeof rawProject.createdAt === 'string' ? rawProject.createdAt : undefined,
       updatedAt: typeof rawProject.updatedAt === 'string' ? rawProject.updatedAt : undefined,
     });
@@ -394,6 +422,9 @@ function createEmptyManifest() {
 
 module.exports = {
   CHATS_CWD,
+  INSTRUCTION_MODE_INDEX,
+  INSTRUCTION_MODE_INLINE,
+  INSTRUCTION_MODES,
   ROLE_READONLY,
   ROLE_WRITABLE,
   ROLES,
@@ -406,7 +437,9 @@ module.exports = {
   migrateFromV1,
   normalizeChatsCwd,
   normalizeComparablePath,
+  normalizeInstructionMode,
   normalizeManifest,
+  projectInstructionMode,
   projectStartWorkspaceId,
   projectsContaining,
   readManifest,

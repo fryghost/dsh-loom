@@ -104,6 +104,7 @@ function describeWriteBoundary(mode, activeWorkspaceId) {
         mode,
         writable: 'all-members',
         level: LEVEL_INFO,
+        summaryKey: 'writeAll',
         summary: '可写入全部成员文件夹。',
       };
     case 'workspace-write':
@@ -112,6 +113,7 @@ function describeWriteBoundary(mode, activeWorkspaceId) {
         writable: 'active-member-only',
         activeWorkspaceId,
         level: LEVEL_WARN,
+        summaryKey: 'writeOneFolder',
         summary: '仅活动文件夹可写；其他成员可读，但写入会被沙箱拒绝（DSH 的写入边界由单个 workspaceRoot 推导）。',
       };
     case 'read-only':
@@ -119,6 +121,7 @@ function describeWriteBoundary(mode, activeWorkspaceId) {
         mode,
         writable: 'none',
         level: LEVEL_WARN,
+        summaryKey: 'writeNone',
         summary: '只读模式：全部成员可读，任何写入都被拒绝。',
       };
     default:
@@ -126,6 +129,7 @@ function describeWriteBoundary(mode, activeWorkspaceId) {
         mode,
         writable: 'unknown',
         level: LEVEL_WARN,
+        summaryKey: 'writeUnknown',
         summary: `未知沙箱模式 "${mode}"；写入范围未确认。`,
       };
   }
@@ -281,6 +285,7 @@ function buildContextPlan(input = {}) {
       .map(folder => folder.workspaceId);
     if (writeBoundary.writableWorkspaceIds.some(id => id !== input.activeWorkspaceId)) {
       writeBoundary.writable = 'selected-members';
+      writeBoundary.summaryKey = 'writeSelectedFolders';
       writeBoundary.summary = '启动目录及配置的其他可写路径内的文件夹可写。';
     }
   }

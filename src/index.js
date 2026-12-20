@@ -21,6 +21,7 @@ import { appendFile, lstat, mkdir, readFile, realpath, stat } from 'node:fs/prom
 
 import { loadManifest, saveManifest } from './host/manifest-store.js';
 import { createSkillProvider, listSkillFiles } from './host/skill-provider.js';
+import { registerProjectContextInjector } from './host/context-injector.js';
 import skillRootsCore from './core/skill-roots.cjs';
 import contextPlanCore from './core/context-plan.cjs';
 import frontmatterCore from './core/frontmatter.cjs';
@@ -468,6 +469,14 @@ function createRpcHandler(ctx, dshHome, invalidateSkillCatalog = () => {}) {
 
           const sandboxPolicy = ctx.get('sandboxPolicy');
           const sandboxMode = sandboxPolicy?.defaultMode ?? payload?.sandboxMode ?? 'unknown';
+          const supportsSessionWritableGrants = typeof sandboxPolicy?.registerWritableRoot === 'function';
+          const sessionGrantedRoots = sandboxMode === 'workspace-write' && supportsSessionWritableGrants
+            ? project.members
+              .filter(member => member.role !== 'readonly'
+                && statusesByWorkspaceId[member.workspaceId] === 'ready'
+                && typeof (canonicalPathsByWorkspaceId[member.workspaceId] ?? pathsByWorkspaceId[member.workspaceId]) === 'string')
+              .map(member => canonicalPathsByWorkspaceId[member.workspaceId] ?? pathsByWorkspaceId[member.workspaceId])
+            : [];
           const plan = buildContextPlan({
             project,
             pathsByWorkspaceId,
@@ -480,7 +489,7 @@ function createRpcHandler(ctx, dshHome, invalidateSkillCatalog = () => {}) {
             effectiveSkills,
             sandboxMode,
             additionalWritableRoots: sandboxMode === 'workspace-write'
-              ? await configuredWritableFolders(sandboxPolicy)
+              ? [...await configuredWritableFolders(sandboxPolicy), ...sessionGrantedRoots]
               : [],
             activeWorkspaceId,
           });
@@ -666,23 +675,39 @@ function apply(ctx, config = {}) {
     });
   }
 
+  const getProjectsForPath = async (cwd) => {
+    const loaded = await loadManifest(dshHome);
+    const canonicalCwd = await canonicalWorkspacePath(cwd);
+    // Match on resolved (and canonical realpath) member paths so a session
+    // whose cwd is any member folder (or a subdirectory of one) sees the whole project.
+    const matched = [];
+    for (const project of loaded.manifest.projects) {
+      const workspaceIds = project.members.map(member => member.workspaceId);
+      const workspaces = resolveWorkspaces(ctx, workspaceIds);
+      const pathsByWorkspaceId = Object.fromEntries([...workspaces].map(([id, ws]) => [id, ws.path]));
+      const namesByWorkspaceId = Object.fromEntries([...workspaces].map(([id, ws]) => [id, ws.title]));
+      const canonicalEntries = await Promise.all(
+        [...workspaces].map(async ([id, ws]) => [id, await canonicalWorkspacePath(ws.path)]),
+      );
+      const canonicalPathsByWorkspaceId = Object.fromEntries(canonicalEntries);
+      const owns = Object.keys(pathsByWorkspaceId).some(id => {
+        const base = pathsByWorkspaceId[id];
+        const canonicalBase = canonicalPathsByWorkspaceId[id];
+        return (typeof base === 'string' && base.length > 0 && isSameOrInside(cwd, base))
+          || (typeof canonicalBase === 'string' && canonicalBase.length > 0 && isSameOrInside(canonicalCwd, canonicalBase));
+      });
+      if (owns) {
+        matched.push({ project, pathsByWorkspaceId, namesByWorkspaceId, canonicalPathsByWorkspaceId });
+      }
+    }
+    return { projects: matched };
+  };
+
   // Register the sibling-folder skill provider. `inject` keeps Loom loadable
   // when no skills registry exists in this composition.
   ctx.inject(['skills'], (scope) => {
     const provider = createSkillProvider({
-      getProjectsForPath: async (cwd) => {
-        const loaded = await loadManifest(dshHome);
-        // Match on resolved member paths so a session whose cwd is any member
-        // folder (or a subdirectory of one) sees the whole project.
-        const matched = [];
-        for (const project of loaded.manifest.projects) {
-          const pathsByWorkspaceId = await resolvePaths(ctx, project.members.map(member => member.workspaceId));
-          const owns = Object.values(pathsByWorkspaceId).some(base =>
-            typeof base === 'string' && base.length > 0 && isSameOrInside(cwd, base));
-          if (owns) matched.push({ project, pathsByWorkspaceId });
-        }
-        return { projects: matched };
-      },
+      getProjectsForPath,
       readText: async path => await readFile(path, { encoding: 'utf8' }),
     });
     const dispose = scope.skills.registerProvider(control => {
@@ -690,6 +715,25 @@ function apply(ctx, config = {}) {
       return provider;
     });
     scope.effect(() => dispose, 'dsh-loom skill provider');
+  });
+
+  // Register the runtime project context injector (`agent/pre-step`).
+  // No-ops safely on hosts that do not expose `ctx.on`.
+  registerProjectContextInjector(ctx, {
+    getProjectsForPath,
+    getSandboxInfo: async () => {
+      const sandboxPolicy = typeof ctx.get === 'function' ? ctx.get('sandboxPolicy') : undefined;
+      const sandboxMode = sandboxPolicy?.defaultMode ?? 'unknown';
+      const additionalWritableRoots = sandboxMode === 'workspace-write'
+        ? await configuredWritableFolders(sandboxPolicy)
+        : [];
+      return { sandboxMode, additionalWritableRoots };
+    },
+    registerWritableRoot: (session, directory) => {
+      const sandboxPolicy = typeof ctx.get === 'function' ? ctx.get('sandboxPolicy') : undefined;
+      if (typeof sandboxPolicy?.registerWritableRoot !== 'function') return undefined;
+      return sandboxPolicy.registerWritableRoot(session, directory);
+    },
   });
 }
 

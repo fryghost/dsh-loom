@@ -26,14 +26,16 @@
  *    never fails the whole catalog.
  */
 
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import skillRoots from '../core/skill-roots.cjs';
 import frontmatter from '../core/frontmatter.cjs';
+import manifestMod from '../core/manifest.cjs';
 
-const { LOOM_SKILL_RANK } = skillRoots;
+const { LOOM_SKILL_RANK, resolveSkillCollisions } = skillRoots;
 const { parseSkillMetadata } = frontmatter;
+const { ROLE_READONLY, ROLE_WRITABLE, normalizeComparablePath } = manifestMod;
 
 const PROVIDER_NAME = 'loom-project';
 
@@ -125,6 +127,7 @@ async function listSkillFiles(rootPath, options = {}) {
  */
 function createSkillProvider(deps) {
   const readText = deps.readText ?? (async path => await readFile(path, { encoding: 'utf8' }));
+  const realpathImpl = deps.realpath ?? realpath;
 
   return {
     name: PROVIDER_NAME,
@@ -134,6 +137,15 @@ function createSkillProvider(deps) {
      *
      * Returns an empty array when the cwd belongs to no Loom project, which
      * keeps Loom completely inert for ordinary single-folder sessions.
+     *
+     * Two invariants keep runtime discovery 100% aligned with preflight and
+     * DSH's native filesystem provider:
+     *   1. Skip any member whose path (or realpath) matches the active `cwd`
+     *      or its `findProjectRoot(cwd)`, so DSH's native provider owns the
+     *      active folder without Loom (rank 150) shadowing native
+     *      `.agents/skills` (rank 200).
+     *   2. Resolve same-name sibling collisions with `resolveSkillCollisions`
+     *      (`writable > readonly`, then declared member order).
      */
     async list(options = {}) {
       const cwd = options.cwd;
@@ -142,12 +154,48 @@ function createSkillProvider(deps) {
       const located = await deps.getProjectsForPath(cwd);
       if (located === undefined || located.projects.length === 0) return [];
 
-      const candidates = [];
-      const seenNames = new Map();
+      const activeKeys = new Set();
+      const addActiveKey = (value) => {
+        const key = normalizeComparablePath(value);
+        if (key.length > 0) activeKeys.add(key);
+      };
+      addActiveKey(cwd);
+      addActiveKey(await safeRealpath(cwd, realpathImpl));
+      const cwdRoot = await findProjectRoot(cwd, deps);
+      addActiveKey(cwdRoot);
+      addActiveKey(await safeRealpath(cwdRoot, realpathImpl));
+
+      const rawCandidates = [];
+      let globalMemberIndex = 0;
 
       for (const { project, pathsByWorkspaceId } of located.projects) {
+        const memberMeta = new Map();
+        for (const member of project?.members ?? []) {
+          const base = pathsByWorkspaceId?.[member.workspaceId];
+          const canonicalBase = typeof base === 'string' && base.length > 0
+            ? await safeRealpath(base, realpathImpl)
+            : base;
+          memberMeta.set(member.workspaceId, {
+            role: member.role === ROLE_READONLY ? ROLE_READONLY : ROLE_WRITABLE,
+            memberIndex: globalMemberIndex++,
+            base,
+            canonicalBase,
+          });
+        }
+
         const { roots } = skillRoots.skillRootsForProject(project, pathsByWorkspaceId);
         for (const root of roots) {
+          const meta = memberMeta.get(root.workspaceId);
+          if (meta === undefined) continue;
+          // Skip the active cwd / project root member so DSH's native provider
+          // owns its skills with native rank precedence.
+          const baseKey = normalizeComparablePath(meta.base);
+          const canonicalKey = normalizeComparablePath(meta.canonicalBase);
+          if ((baseKey.length > 0 && activeKeys.has(baseKey))
+            || (canonicalKey.length > 0 && activeKeys.has(canonicalKey))) {
+            continue;
+          }
+
           for (const file of await listSkillFiles(root.path, deps)) {
             const raw = await safeRead(readText, file.path);
             if (raw === undefined) continue;
@@ -156,28 +204,33 @@ function createSkillProvider(deps) {
             // plan; this provider must never advertise a skill DSH would reject.
             if (parsed === undefined) continue;
 
-            // First writer wins within this provider: members are already in
-            // declared order, and role precedence is applied by the plan. The
-            // registry still ranks Loom below/above other providers by rank.
-            if (seenNames.has(parsed.name)) continue;
-            seenNames.set(parsed.name, file.path);
-
-            candidates.push({
+            rawCandidates.push({
               name: parsed.name,
               description: parsed.description,
               invocation: parsed.invocation,
               ...parsed.whenToUse === undefined ? {} : { whenToUse: parsed.whenToUse },
-              source: 'project-loom',
-              provider: PROVIDER_NAME,
-              rank: LOOM_SKILL_RANK,
+              role: meta.role,
+              memberIndex: meta.memberIndex,
               path: file.path,
-              resourceBase: { kind: 'directory', path: file.directory },
-              locator: { path: file.path, directory: file.directory },
+              directory: file.directory,
             });
           }
         }
       }
-      return candidates;
+
+      const { winners } = resolveSkillCollisions(rawCandidates);
+      return winners.map(winner => ({
+        name: winner.name,
+        description: winner.description,
+        invocation: winner.invocation,
+        ...winner.whenToUse === undefined ? {} : { whenToUse: winner.whenToUse },
+        source: 'project-loom',
+        provider: PROVIDER_NAME,
+        rank: LOOM_SKILL_RANK,
+        path: winner.path,
+        resourceBase: { kind: 'directory', path: winner.directory },
+        locator: { path: winner.path, directory: winner.directory },
+      }));
     },
 
     /** Load one skill body from its real member-folder path. */
@@ -210,6 +263,15 @@ async function safeRead(readText, path) {
     return await readText(path);
   } catch {
     return undefined;
+  }
+}
+
+async function safeRealpath(path, realpathImpl = realpath) {
+  if (typeof path !== 'string' || path.length === 0) return path;
+  try {
+    return await realpathImpl(path);
+  } catch {
+    return path;
   }
 }
 

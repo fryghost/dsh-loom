@@ -1,0 +1,368 @@
+/**
+ * Host-side runtime project context injector (`agent/pre-step`).
+ *
+ * Hooks into DSH 0.3's `agent/pre-step` middleware (mirroring DSH's native
+ * `agent-instructions` plugin) so any session whose `cwd` belongs to one or
+ * more Loom projects automatically receives a single `<loom-project-context>`
+ * message with:
+ *   - full project topology (member folders, roles, active `*` marker, sandbox
+ *     write boundary);
+ *   - sibling `AGENTS.md` / `CLAUDE.md` index (Option A default, `index` mode)
+ *     or budgeted scoped bodies (Option B opt-in, `inline` mode).
+ *
+ * Non-project sessions are skipped with zero injected messages and zero extra
+ * tokens. Repeated steps and resumed sessions are deduplicated via a SHA-256
+ * digest stored on `message.source`.
+ */
+
+import { createHash, randomUUID } from 'node:crypto';
+import { readFile, realpath, stat } from 'node:fs/promises';
+
+import projectContext from '../core/project-context.cjs';
+import skillRoots from '../core/skill-roots.cjs';
+import manifestMod from '../core/manifest.cjs';
+
+const {
+  CONTEXT_SOURCE_KIND,
+  buildProjectContext,
+  isSameOrInsidePath,
+  resolveEffectiveInstructionMode,
+} = projectContext;
+const { instructionCandidatesForProject } = skillRoots;
+const { INSTRUCTION_MODE_INLINE, ROLE_READONLY, ROLE_WRITABLE, normalizeComparablePath } = manifestMod;
+
+/** Safety cap for hashing/reading a single instruction file on disk (2 MB). */
+const MAX_READ_BYTES = 2 * 1024 * 1024;
+
+function createContextUserMessage(text, digest) {
+  return Object.freeze({
+    id: randomUUID(),
+    role: 'user',
+    content: Object.freeze([Object.freeze({ type: 'text', text })]),
+    source: Object.freeze({ kind: CONTEXT_SOURCE_KIND, digest }),
+  });
+}
+
+/**
+ * Find the digest of the most recently injected `<loom-project-context>`
+ * message in either the current `decision.messages` batch or durable session
+ * history (`agent.session.surface.nodes`).
+ */
+function latestInjectedDigest(decisionMessages, agent) {
+  if (Array.isArray(decisionMessages)) {
+    for (let i = decisionMessages.length - 1; i >= 0; i -= 1) {
+      const source = decisionMessages[i]?.source;
+      if (source?.kind === CONTEXT_SOURCE_KIND && typeof source.digest === 'string') {
+        return source.digest;
+      }
+    }
+  }
+
+  const session = agent?.session;
+  const nodes = session?.surface?.nodes;
+  if (Array.isArray(nodes) && typeof session?.eventAt === 'function') {
+    for (let i = nodes.length - 1; i >= 0; i -= 1) {
+      let event;
+      try {
+        event = session.eventAt(nodes[i]);
+      } catch {
+        continue;
+      }
+      if (event?.type !== 'user/message') continue;
+      const source = event.data?.source;
+      if (source?.kind === CONTEXT_SOURCE_KIND && typeof source.digest === 'string') {
+        return source.digest;
+      }
+    }
+  }
+
+  return undefined;
+}
+
+/** Resolve the session's active cwd, matching DSH's `agent-instructions` plugin. */
+async function resolveSessionCwd(ctx, agent, signal) {
+  const workingDirectory = typeof ctx?.get === 'function' ? ctx.get('workingDirectory') : undefined;
+  const host = workingDirectory?.host?.(agent?.session);
+  if (typeof host?.cwd === 'string' && host.cwd.length > 0) return host.cwd;
+  if (host === undefined && typeof workingDirectory?.ensure === 'function') {
+    try {
+      const ensured = await workingDirectory.ensure(agent, signal);
+      if (typeof ensured === 'string' && ensured.length > 0) return ensured;
+    } catch {
+      // Fall through to header.cwd.
+    }
+  }
+  const headerCwd = agent?.session?.header?.cwd;
+  return typeof headerCwd === 'string' && headerCwd.length > 0 ? headerCwd : undefined;
+}
+
+async function safeRealpath(path, realpathImpl = realpath) {
+  if (typeof path !== 'string' || path.length === 0) return path;
+  try {
+    return await realpathImpl(path);
+  } catch {
+    return path;
+  }
+}
+
+/**
+ * Inspect sibling `AGENTS.md` / `CLAUDE.md` files on disk for matched projects.
+ *
+ * In `index` mode, reads only enough to compute a trimmed-content hash for
+ * deduplicating mirrored `AGENTS.md`/`CLAUDE.md` pairs without retaining body
+ * prose. In `inline` mode, also attaches the text body for budgeted rendering.
+ * Any single stat/read failure is skipped cleanly so pre-step never crashes.
+ */
+async function gatherRuntimeInstructions(matchedProjects, instructionMode, deps = {}) {
+  const statImpl = deps.stat ?? stat;
+  const readText = deps.readText ?? (async filePath => await readFile(filePath, { encoding: 'utf8' }));
+  const results = [];
+
+  let globalMemberIndex = 0;
+  for (const entry of matchedProjects) {
+    const project = entry?.project;
+    if (!project) continue;
+    const pathsByWorkspaceId = entry.pathsByWorkspaceId ?? {};
+    const canonicalPathsByWorkspaceId = entry.canonicalPathsByWorkspaceId ?? {};
+    const namesByWorkspaceId = entry.namesByWorkspaceId ?? {};
+
+    const memberMeta = new Map();
+    for (const member of project.members ?? []) {
+      const memberPath = pathsByWorkspaceId[member.workspaceId];
+      if (typeof memberPath !== 'string' || memberPath.length === 0) continue;
+      memberMeta.set(member.workspaceId, {
+        memberPath,
+        memberCanonicalPath: canonicalPathsByWorkspaceId[member.workspaceId] || memberPath,
+        memberName: namesByWorkspaceId[member.workspaceId],
+        role: member.role === ROLE_READONLY ? ROLE_READONLY : ROLE_WRITABLE,
+        memberIndex: globalMemberIndex++,
+      });
+    }
+
+    const { candidates } = instructionCandidatesForProject(project, pathsByWorkspaceId);
+    for (const candidate of candidates) {
+      const meta = memberMeta.get(candidate.workspaceId);
+      if (meta === undefined) continue;
+      let info;
+      try {
+        info = await statImpl(candidate.path);
+      } catch {
+        continue;
+      }
+      if (!info || (typeof info.isFile === 'function' && !info.isFile())) continue;
+
+      let contentHash;
+      let content;
+      if (info.size <= MAX_READ_BYTES) {
+        try {
+          const raw = await readText(candidate.path);
+          if (typeof raw === 'string') {
+            contentHash = createHash('sha256').update(raw.trim(), 'utf8').digest('hex');
+            if (instructionMode === INSTRUCTION_MODE_INLINE) {
+              content = raw;
+            }
+          }
+        } catch {
+          // Unreadable file is skipped rather than failing the whole step.
+          continue;
+        }
+      }
+
+      results.push({
+        workspaceId: candidate.workspaceId,
+        memberName: meta.memberName,
+        memberPath: meta.memberPath,
+        memberCanonicalPath: meta.memberCanonicalPath,
+        role: meta.role,
+        memberIndex: meta.memberIndex,
+        path: candidate.path,
+        fileName: candidate.fileName,
+        bytes: info.size,
+        exists: true,
+        contentHash,
+        ...content === undefined ? {} : { content },
+      });
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Create the `agent/pre-step` middleware function.
+ *
+ * Separated from `ctx.on(...)` so tests can exercise the full middleware
+ * lifecycle directly without a live Cordis host.
+ */
+/**
+ * Collect sibling member folders whose project role is `writable` and that are
+ * distinct from the active `cwd` member.
+ */
+function collectDesiredWritableSiblings(matchedProjects, cwd, canonicalCwd) {
+  const desired = new Map();
+  for (const entry of matchedProjects) {
+    const project = entry?.project;
+    const paths = entry?.pathsByWorkspaceId ?? {};
+    const canonicalPaths = entry?.canonicalPathsByWorkspaceId ?? {};
+    for (const member of project?.members ?? []) {
+      if (member.role === ROLE_READONLY) continue;
+      const rawPath = paths[member.workspaceId];
+      if (typeof rawPath !== 'string' || rawPath.length === 0) continue;
+      const canonicalPath = canonicalPaths[member.workspaceId] || rawPath;
+      const isActive = isSameOrInsidePath(cwd, rawPath)
+        || isSameOrInsidePath(canonicalCwd, canonicalPath);
+      if (isActive) continue;
+      const key = normalizeComparablePath(canonicalPath) || normalizeComparablePath(rawPath);
+      if (key.length > 0 && !desired.has(key)) {
+        desired.set(key, rawPath);
+      }
+    }
+  }
+  return desired;
+}
+
+/**
+ * Reconcile DSH 0.3 session-scoped writable roots (`sandboxPolicy.registerWritableRoot`)
+ * for all `writable` sibling members. Grants are runtime-only in DSH and must be
+ * re-registered after session resume/fork, so this runs before the digest skip.
+ */
+function reconcileSessionWritableRoots(sessionGrants, session, registerWritableRoot, desiredByKey) {
+  if (!session || typeof registerWritableRoot !== 'function') return [];
+  let active = sessionGrants.get(session);
+  if (active === undefined) {
+    active = new Map();
+    sessionGrants.set(session, active);
+  }
+
+  // Revoke grants for members that were removed or switched to readonly.
+  for (const [key, entry] of [...active.entries()]) {
+    if (!desiredByKey.has(key)) {
+      try {
+        entry.dispose?.();
+      } catch {
+        // Ignore disposer errors on stale registrations.
+      }
+      active.delete(key);
+    }
+  }
+
+  // Grant newly desired writable sibling directories.
+  for (const [key, directory] of desiredByKey.entries()) {
+    if (active.has(key)) continue;
+    try {
+      const dispose = registerWritableRoot(session, directory);
+      active.set(key, { directory, dispose });
+    } catch {
+      // Invalid or non-absolute path: skip this member rather than blocking pre-step.
+    }
+  }
+
+  return [...active.values()].map(entry => entry.directory);
+}
+
+function createProjectContextMiddleware(deps) {
+  const realpathImpl = deps.realpath ?? realpath;
+  const platform = deps.platform ?? process.platform;
+  const sessionGrants = new WeakMap();
+
+  return async function loomProjectContextPreStep({ agent, messages, step, signal }, next) {
+    const decision = await next();
+    if (decision === undefined || decision === null || decision.kind === 'reject') {
+      return decision;
+    }
+    if (!Array.isArray(decision.messages) || (step === 1 && decision.messages.length === 0)) {
+      return decision;
+    }
+    if (signal?.aborted) return decision;
+
+    try {
+      const cwd = typeof deps.resolveCwd === 'function'
+        ? await deps.resolveCwd(agent, signal)
+        : await resolveSessionCwd(deps.ctx, agent, signal);
+      if (typeof cwd !== 'string' || cwd.length === 0) return decision;
+
+      const located = await deps.getProjectsForPath(cwd);
+      if (!located || !Array.isArray(located.projects) || located.projects.length === 0) {
+        return decision;
+      }
+
+      const canonicalCwd = await safeRealpath(cwd, realpathImpl);
+      const sandboxInfo = typeof deps.getSandboxInfo === 'function'
+        ? await deps.getSandboxInfo(agent, cwd)
+        : {};
+      const sandboxMode = sandboxInfo?.sandboxMode ?? 'unknown';
+      const configuredRoots = Array.isArray(sandboxInfo?.additionalWritableRoots)
+        ? sandboxInfo.additionalWritableRoots
+        : [];
+
+      // Grant live session write access to all `writable` sibling folders when
+      // the host exposes DSH 0.3's `sandboxPolicy.registerWritableRoot`.
+      const registerWritableRoot = typeof deps.registerWritableRoot === 'function'
+        ? deps.registerWritableRoot
+        : undefined;
+      const desiredSiblings = sandboxMode === 'workspace-write'
+        ? collectDesiredWritableSiblings(located.projects, cwd, canonicalCwd)
+        : new Map();
+      const grantedSiblings = reconcileSessionWritableRoots(
+        sessionGrants,
+        agent?.session,
+        registerWritableRoot,
+        desiredSiblings,
+      );
+      const additionalWritableRoots = [...configuredRoots, ...grantedSiblings];
+
+      const instructionMode = resolveEffectiveInstructionMode(located.projects);
+      const instructions = await gatherRuntimeInstructions(located.projects, instructionMode, deps);
+
+      const built = buildProjectContext({
+        cwd,
+        canonicalCwd,
+        projects: located.projects,
+        sandboxMode,
+        additionalWritableRoots,
+        instructions,
+        instructionMode,
+        platform,
+      });
+      if (built === undefined) return decision;
+
+      if (latestInjectedDigest(decision.messages, agent) === built.digest) {
+        return decision;
+      }
+
+      const desired = createContextUserMessage(built.text, built.digest);
+      const claimed = Array.isArray(messages) ? messages : [];
+      let lastClaimedIndex = -1;
+      for (let i = decision.messages.length - 1; i >= 0; i -= 1) {
+        if (claimed.includes(decision.messages[i])) {
+          lastClaimedIndex = i;
+          break;
+        }
+      }
+      const entered = decision.messages.toSpliced(lastClaimedIndex + 1, 0, desired);
+      return { ...decision, messages: entered };
+    } catch {
+      // Never block an agent step if Loom context assembly encounters an error.
+      return decision;
+    }
+  };
+}
+
+/**
+ * Register the runtime project context injector on a DSH plugin context.
+ * No-ops safely on hosts that do not expose `ctx.on`.
+ */
+function registerProjectContextInjector(ctx, deps) {
+  if (typeof ctx?.on !== 'function') return undefined;
+  return ctx.on('agent/pre-step', createProjectContextMiddleware({ ...deps, ctx }));
+}
+
+export {
+  CONTEXT_SOURCE_KIND,
+  createContextUserMessage,
+  createProjectContextMiddleware,
+  gatherRuntimeInstructions,
+  latestInjectedDigest,
+  registerProjectContextInjector,
+  resolveSessionCwd,
+};

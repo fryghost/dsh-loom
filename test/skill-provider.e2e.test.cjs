@@ -1,9 +1,8 @@
 /**
  * End-to-end proof of Loom's core claim: a session whose cwd is ONE member
- * folder can see a skill that lives ONLY in a SIBLING member folder.
- *
- * This is the behaviour dsh-projects could not provide, and it is verified
- * here against real files on disk rather than mocks.
+ * folder can see a skill that lives ONLY in a SIBLING member folder — while
+ * leaving the active `cwd` folder to DSH's native filesystem provider and
+ * resolving sibling collisions identically to preflight (`writable > readonly`).
  */
 
 const test = require('node:test');
@@ -26,7 +25,7 @@ async function makeSkill(dir, name, description, body = 'Do the thing.') {
   );
 }
 
-test('a sibling folder skill is visible to a session rooted in another member', async () => {
+test('a sibling folder skill is visible to a session rooted in another member while active cwd is left to DSH native', async () => {
   const root = await mkdtemp(join(tmpdir(), 'loom-e2e-'));
   try {
     const alpha = join(root, 'alpha');
@@ -44,8 +43,7 @@ test('a sibling folder skill is visible to a session rooted in another member', 
     const pathsByWorkspaceId = { 'ws-a': alpha, 'ws-b': beta };
 
     const provider = createSkillProvider({
-      getProjectsForPath: async (cwd) => {
-        // A session started in alpha must still resolve the whole project.
+      getProjectsForPath: async () => {
         const owning = projectsContaining(manifest, 'ws-a');
         return { projects: owning.map(project => ({ project, pathsByWorkspaceId })) };
       },
@@ -53,8 +51,8 @@ test('a sibling folder skill is visible to a session rooted in another member', 
 
     const candidates = await provider.list({ cwd: alpha });
     const names = candidates.map(c => c.name).sort();
-    assert.deepEqual(names, ['alpha-only', 'beta-only'],
-      'the sibling folder beta must contribute to a session rooted in alpha');
+    assert.deepEqual(names, ['beta-only'],
+      'sibling beta is contributed while active cwd alpha is skipped for DSH native provider');
 
     // The beta skill must load its body from the REAL beta path.
     const betaCandidate = candidates.find(c => c.name === 'beta-only');
@@ -63,6 +61,36 @@ test('a sibling folder skill is visible to a session rooted in another member', 
     assert.equal(definition.content, 'Beta body.');
     assert.equal(definition.resourceBase.path, join(beta, '.dsh', 'skills', 'beta-only'));
     assert.ok(definition.path.startsWith(beta), 'the loaded path must be inside beta');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('active cwd inside a subdirectory of a git-rooted member skips that member', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'loom-gitroot-'));
+  try {
+    const alpha = join(root, 'alpha');
+    const alphaSub = join(alpha, 'packages', 'web');
+    const beta = join(root, 'beta');
+    await mkdir(join(alpha, '.git'), { recursive: true });
+    await mkdir(alphaSub, { recursive: true });
+    await makeSkill(join(alpha, '.agents', 'skills'), 'alpha-agent-skill', 'native owned');
+    await makeSkill(join(beta, '.agents', 'skills'), 'beta-agent-skill', 'sibling owned');
+
+    const project = {
+      id: 'p1',
+      title: 'P',
+      members: [{ workspaceId: 'ws-a', role: 'writable' }, { workspaceId: 'ws-b', role: 'writable' }],
+    };
+    const provider = createSkillProvider({
+      getProjectsForPath: async () => ({
+        projects: [{ project, pathsByWorkspaceId: { 'ws-a': alpha, 'ws-b': beta } }],
+      }),
+    });
+
+    const names = (await provider.list({ cwd: alphaSub })).map(c => c.name);
+    assert.deepEqual(names, ['beta-agent-skill'],
+      'member matching findProjectRoot(cwd) must be skipped so native .agents/skills keeps its rank');
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -78,18 +106,28 @@ test('a session outside any project gets an empty contribution', async () => {
 test('listing and loading preserve skill invocation restrictions', async () => {
   const root = await mkdtemp(join(tmpdir(), 'loom-policy-'));
   try {
-    await makeSkill(join(root, '.dsh', 'skills'), 'restricted', 'restricted skill');
-    const path = join(root, '.dsh', 'skills', 'restricted', 'SKILL.md');
+    const active = join(root, 'active');
+    const sibling = join(root, 'sibling');
+    await mkdir(active, { recursive: true });
+    await makeSkill(join(sibling, '.dsh', 'skills'), 'restricted', 'restricted skill');
+    const path = join(sibling, '.dsh', 'skills', 'restricted', 'SKILL.md');
     await writeFile(path, '---\nname: restricted\ndescription: restricted skill\ndisable-model-invocation: true\nuser-invocable: false\n---\nBody.');
-    const project = { members: [{ workspaceId: 'ws', role: 'writable' }] };
+    const project = {
+      members: [
+        { workspaceId: 'ws-active', role: 'writable' },
+        { workspaceId: 'ws-sibling', role: 'writable' },
+      ],
+    };
     const provider = createSkillProvider({
-      getProjectsForPath: async () => ({ projects: [{ project, pathsByWorkspaceId: { ws: root } }] }),
+      getProjectsForPath: async () => ({
+        projects: [{ project, pathsByWorkspaceId: { 'ws-active': active, 'ws-sibling': sibling } }],
+      }),
     });
-    const [candidate] = await provider.list({ cwd: root });
+    const [candidate] = await provider.list({ cwd: active });
     assert.deepEqual(candidate.invocation, { modelInvocable: false, userInvocable: false });
     assert.deepEqual((await provider.get(candidate)).invocation, candidate.invocation);
     await writeFile(path, '---\nname: restricted\ndescription: restricted skill\nuser-invocable: invalid\n---\nBody.');
-    assert.deepEqual(await provider.list({ cwd: root }), []);
+    assert.deepEqual(await provider.list({ cwd: active }), []);
     assert.equal(await provider.get(candidate), undefined);
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -105,43 +143,75 @@ test('a missing cwd contributes nothing rather than throwing', async () => {
 test('an unparseable skill file is skipped, not advertised', async () => {
   const root = await mkdtemp(join(tmpdir(), 'loom-e2e-'));
   try {
-    const alpha = join(root, 'alpha');
-    await mkdir(join(alpha, '.dsh', 'skills', 'broken'), { recursive: true });
-    await writeFile(join(alpha, '.dsh', 'skills', 'broken', 'SKILL.md'), 'no frontmatter at all', { encoding: 'utf8' });
-    await makeSkill(join(alpha, '.dsh', 'skills'), 'good', 'valid skill');
+    const active = join(root, 'active');
+    const sibling = join(root, 'sibling');
+    await mkdir(active, { recursive: true });
+    await mkdir(join(sibling, '.dsh', 'skills', 'broken'), { recursive: true });
+    await writeFile(join(sibling, '.dsh', 'skills', 'broken', 'SKILL.md'), 'no frontmatter at all', { encoding: 'utf8' });
+    await makeSkill(join(sibling, '.dsh', 'skills'), 'good', 'valid skill');
 
-    const project = { id: 'p1', title: 'P', members: [{ workspaceId: 'ws-a', role: 'writable' }] };
+    const project = {
+      id: 'p1',
+      title: 'P',
+      members: [
+        { workspaceId: 'ws-active', role: 'writable' },
+        { workspaceId: 'ws-sibling', role: 'writable' },
+      ],
+    };
     const provider = createSkillProvider({
-      getProjectsForPath: async () => ({ projects: [{ project, pathsByWorkspaceId: { 'ws-a': alpha } }] }),
+      getProjectsForPath: async () => ({
+        projects: [{ project, pathsByWorkspaceId: { 'ws-active': active, 'ws-sibling': sibling } }],
+      }),
     });
 
-    const names = (await provider.list({ cwd: alpha })).map(c => c.name);
+    const names = (await provider.list({ cwd: active })).map(c => c.name);
     assert.deepEqual(names, ['good'], 'DSH would reject the broken file, so Loom must not offer it');
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
 
-test('the same skill name across members is offered once by the provider', async () => {
+test('the same skill name across sibling members follows writable > readonly then declared order', async () => {
   const root = await mkdtemp(join(tmpdir(), 'loom-e2e-'));
   try {
-    const alpha = join(root, 'alpha');
-    const beta = join(root, 'beta');
-    await makeSkill(join(alpha, '.dsh', 'skills'), 'shared', 'from alpha', 'Alpha.');
-    await makeSkill(join(beta, '.dsh', 'skills'), 'shared', 'from beta', 'Beta.');
+    const active = join(root, 'active');
+    const readonlySibling = join(root, 'readonly-lib');
+    const writableSibling = join(root, 'writable-app');
+    const secondWritable = join(root, 'writable-extra');
+    await mkdir(active, { recursive: true });
+    await makeSkill(join(readonlySibling, '.dsh', 'skills'), 'shared', 'from readonly', 'Readonly.');
+    await makeSkill(join(writableSibling, '.dsh', 'skills'), 'shared', 'from writable', 'Writable.');
+    await makeSkill(join(secondWritable, '.dsh', 'skills'), 'shared', 'from second writable', 'Second.');
 
+    // Readonly member is declared BEFORE writable members — writable must still win!
     const project = {
       id: 'p1',
       title: 'P',
-      members: [{ workspaceId: 'ws-a', role: 'writable' }, { workspaceId: 'ws-b', role: 'writable' }],
+      members: [
+        { workspaceId: 'ws-active', role: 'writable' },
+        { workspaceId: 'ws-ro', role: 'readonly' },
+        { workspaceId: 'ws-w1', role: 'writable' },
+        { workspaceId: 'ws-w2', role: 'writable' },
+      ],
     };
     const provider = createSkillProvider({
-      getProjectsForPath: async () => ({ projects: [{ project, pathsByWorkspaceId: { 'ws-a': alpha, 'ws-b': beta } }] }),
+      getProjectsForPath: async () => ({
+        projects: [{
+          project,
+          pathsByWorkspaceId: {
+            'ws-active': active,
+            'ws-ro': readonlySibling,
+            'ws-w1': writableSibling,
+            'ws-w2': secondWritable,
+          },
+        }],
+      }),
     });
 
-    const candidates = await provider.list({ cwd: alpha });
-    assert.equal(candidates.length, 1, 'the registry must not receive two entries for one name');
-    assert.equal(candidates[0].description, 'from alpha', 'declared member order decides the winner');
+    const candidates = await provider.list({ cwd: active });
+    assert.equal(candidates.length, 1, 'the registry must not receive duplicate entries for one name');
+    assert.equal(candidates[0].description, 'from writable',
+      'writable sibling must beat earlier-declared readonly sibling, and beat later-declared writable');
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -150,14 +220,25 @@ test('the same skill name across members is offered once by the provider', async
 test('the provider contributes the Loom rank and a usable locator', async () => {
   const root = await mkdtemp(join(tmpdir(), 'loom-e2e-'));
   try {
-    const alpha = join(root, 'alpha');
-    await makeSkill(join(alpha, '.dsh', 'skills'), 'ranked', 'desc');
-    const project = { id: 'p1', title: 'P', members: [{ workspaceId: 'ws-a', role: 'writable' }] };
+    const active = join(root, 'active');
+    const sibling = join(root, 'sibling');
+    await mkdir(active, { recursive: true });
+    await makeSkill(join(sibling, '.dsh', 'skills'), 'ranked', 'desc');
+    const project = {
+      id: 'p1',
+      title: 'P',
+      members: [
+        { workspaceId: 'ws-active', role: 'writable' },
+        { workspaceId: 'ws-sibling', role: 'writable' },
+      ],
+    };
     const provider = createSkillProvider({
-      getProjectsForPath: async () => ({ projects: [{ project, pathsByWorkspaceId: { 'ws-a': alpha } }] }),
+      getProjectsForPath: async () => ({
+        projects: [{ project, pathsByWorkspaceId: { 'ws-active': active, 'ws-sibling': sibling } }],
+      }),
     });
 
-    const [candidate] = await provider.list({ cwd: alpha });
+    const [candidate] = await provider.list({ cwd: active });
     assert.equal(candidate.rank, 150);
     assert.equal(candidate.provider, 'loom-project');
     assert.equal(candidate.source, 'project-loom');
@@ -167,21 +248,32 @@ test('the provider contributes the Loom rank and a usable locator', async () => 
   }
 });
 
-test('both .dsh/skills and .agents/skills are scanned per member', async () => {
+test('both .dsh/skills and .agents/skills are scanned per sibling member', async () => {
   const root = await mkdtemp(join(tmpdir(), 'loom-e2e-'));
   try {
-    const alpha = join(root, 'alpha');
-    await makeSkill(join(alpha, '.dsh', 'skills'), 'from-dsh', 'dsh root');
-    await makeSkill(join(alpha, '.agents', 'skills'), 'from-agents', 'agents root');
+    const active = join(root, 'active');
+    const sibling = join(root, 'sibling');
+    await mkdir(active, { recursive: true });
+    await makeSkill(join(sibling, '.dsh', 'skills'), 'from-dsh', 'dsh root');
+    await makeSkill(join(sibling, '.agents', 'skills'), 'from-agents', 'agents root');
 
-    const project = { id: 'p1', title: 'P', members: [{ workspaceId: 'ws-a', role: 'writable' }] };
-    const { roots } = skillRootsForProject(project, { 'ws-a': alpha });
-    assert.equal(roots.length, 2);
+    const project = {
+      id: 'p1',
+      title: 'P',
+      members: [
+        { workspaceId: 'ws-active', role: 'writable' },
+        { workspaceId: 'ws-sibling', role: 'writable' },
+      ],
+    };
+    const { roots } = skillRootsForProject(project, { 'ws-active': active, 'ws-sibling': sibling });
+    assert.equal(roots.length, 4);
 
     const provider = createSkillProvider({
-      getProjectsForPath: async () => ({ projects: [{ project, pathsByWorkspaceId: { 'ws-a': alpha } }] }),
+      getProjectsForPath: async () => ({
+        projects: [{ project, pathsByWorkspaceId: { 'ws-active': active, 'ws-sibling': sibling } }],
+      }),
     });
-    const names = (await provider.list({ cwd: alpha })).map(c => c.name).sort();
+    const names = (await provider.list({ cwd: active })).map(c => c.name).sort();
     assert.deepEqual(names, ['from-agents', 'from-dsh']);
   } finally {
     await rm(root, { recursive: true, force: true });

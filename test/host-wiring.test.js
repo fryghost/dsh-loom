@@ -580,6 +580,44 @@ test('preflight applies default write roots to nested and explicitly granted pro
   assert.deepEqual(plan.writeBoundary.writableWorkspaceIds, ['alpha', 'nested', 'granted']);
 });
 
+test('preflight marks all ready writable members as writable when DSH 0.3 registerWritableRoot is available', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'loom-rpc-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const alpha = join(home, 'alpha');
+  const beta = join(home, 'beta');
+  const docs = join(home, 'docs');
+  await Promise.all([mkdir(alpha), mkdir(beta), mkdir(docs)]);
+  const workspaces = new Map([
+    ['alpha', { path: alpha, title: 'alpha' }],
+    ['beta', { path: beta, title: 'beta' }],
+    ['docs', { path: docs, title: 'docs' }],
+  ]);
+  const handler = createRpcHandler(fakeContext({ services: {
+    workspaceRegistry: { get: id => workspaces.get(id) },
+    sandboxPolicy: {
+      defaultMode: 'workspace-write',
+      registerWritableRoot: () => () => {},
+    },
+  } }), home);
+  await handler('putManifest', {
+    manifest: {
+      schemaVersion: 2,
+      projects: [{
+        id: 'p',
+        title: 'Project',
+        members: [
+          { workspaceId: 'alpha', role: 'writable' },
+          { workspaceId: 'beta', role: 'writable' },
+          { workspaceId: 'docs', role: 'readonly' },
+        ],
+      }],
+    },
+  });
+  const { value: { plan } } = await handler('preflight', { projectId: 'p' });
+  assert.deepEqual(plan.writeBoundary.writableWorkspaceIds, ['alpha', 'beta']);
+  assert.equal(plan.writeBoundary.writable, 'selected-members');
+});
+
 /* ------------------------------------------------------------------ *
  * Migration over the bridge
  * ------------------------------------------------------------------ */

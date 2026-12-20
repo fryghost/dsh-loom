@@ -42,6 +42,9 @@ var require_manifest = __commonJS({
     var ROLE_WRITABLE = "writable";
     var ROLE_READONLY = "readonly";
     var ROLES = [ROLE_WRITABLE, ROLE_READONLY];
+    var INSTRUCTION_MODE_INDEX = "index";
+    var INSTRUCTION_MODE_INLINE = "inline";
+    var INSTRUCTION_MODES = [INSTRUCTION_MODE_INDEX, INSTRUCTION_MODE_INLINE];
     function isPlainObject(value) {
       return typeof value === "object" && value !== null && !Array.isArray(value);
     }
@@ -71,6 +74,12 @@ var require_manifest = __commonJS({
     }
     function normalizeRole(value) {
       return ROLES.includes(value) ? value : ROLE_WRITABLE;
+    }
+    function normalizeInstructionMode(value) {
+      return INSTRUCTION_MODES.includes(value) ? value : void 0;
+    }
+    function projectInstructionMode(project) {
+      return project?.instructionMode === INSTRUCTION_MODE_INLINE ? INSTRUCTION_MODE_INLINE : INSTRUCTION_MODE_INDEX;
     }
     function normalizeMember(raw) {
       if (typeof raw === "string") {
@@ -128,12 +137,14 @@ var require_manifest = __commonJS({
           members.push(member);
         }
         const defaultWorkspaceId = typeof rawProject.defaultWorkspaceId === "string" && seenMembers.has(rawProject.defaultWorkspaceId) ? rawProject.defaultWorkspaceId : members[0]?.workspaceId;
+        const instructionMode = normalizeInstructionMode(rawProject.instructionMode);
         seenProjectIds.add(id);
         projects.push({
           id,
           title: normalizeTitle(rawProject.title, id),
           members: members.map((member) => known === void 0 || known.has(member.workspaceId) ? member : { ...member, missing: true }),
           ...defaultWorkspaceId === void 0 ? {} : { defaultWorkspaceId },
+          ...instructionMode === void 0 ? {} : { instructionMode },
           createdAt: typeof rawProject.createdAt === "string" ? rawProject.createdAt : void 0,
           updatedAt: typeof rawProject.updatedAt === "string" ? rawProject.updatedAt : void 0
         });
@@ -232,6 +243,9 @@ var require_manifest = __commonJS({
     }
     module2.exports = {
       CHATS_CWD,
+      INSTRUCTION_MODE_INDEX,
+      INSTRUCTION_MODE_INLINE,
+      INSTRUCTION_MODES,
       ROLE_READONLY,
       ROLE_WRITABLE,
       ROLES,
@@ -244,7 +258,9 @@ var require_manifest = __commonJS({
       migrateFromV1,
       normalizeChatsCwd,
       normalizeComparablePath,
+      normalizeInstructionMode,
       normalizeManifest,
+      projectInstructionMode,
       projectStartWorkspaceId,
       projectsContaining,
       readManifest,
@@ -744,7 +760,7 @@ var dictionaries = {
     skillDetails: "\u67E5\u770B\u9879\u76EE\u6280\u80FD",
     folderSkillCount: "\u6280\u80FD {count} \u4E2A",
     folderRuleCount: "\u89C4\u5219 {count} \u4E2A",
-    projectRuleScope: "DSH \u6309\u542F\u52A8\u76EE\u5F55\u67E5\u627E\u89C4\u5219\uFF0C\u5176\u4ED6\u6210\u5458\u7684\u89C4\u5219\u6587\u4EF6\u4EC5\u4F9B\u67E5\u770B\u3002",
+    projectRuleScope: "\u542F\u52A8\u76EE\u5F55\u7684\u89C4\u5219\u7531 DSH \u539F\u751F\u52A0\u8F7D\uFF1B\u65B0\u4F1A\u8BDD\u9996\u8F6E\u4F1A\u81EA\u52A8\u63D0\u4F9B\u9879\u76EE\u62D3\u6251\u4E0E\u5144\u5F1F\u76EE\u5F55\u89C4\u5219\u7D22\u5F15\uFF0C\u6A21\u578B\u6309\u9700\u8BFB\u53D6\u3002",
     skillCatalogUnconfirmed: "\u5DF2\u626B\u63CF\u9879\u76EE\u6587\u4EF6\u5939\uFF0C\u6682\u672A\u786E\u8BA4\u4F1A\u8BDD\u53EF\u7528\u7684\u6280\u80FD\u7248\u672C\u3002",
     skillUnavailable: "\u4F1A\u8BDD\u53EF\u7528\u5217\u8868\u4E2D\u672A\u627E\u5230\u6B64\u6280\u80FD",
     folderProblems: "{count} \u4E2A\u6587\u4EF6\u5939\u9700\u8981\u68C0\u67E5",
@@ -920,7 +936,7 @@ var dictionaries = {
     skillDetails: "View project skills",
     folderSkillCount: "Skills {count}",
     folderRuleCount: "Rules {count}",
-    projectRuleScope: "DSH looks up rules from the starting folder. Rules found in sibling folders are shown for reference.",
+    projectRuleScope: "Rules in the starting folder are loaded natively by DSH; Loom automatically provides project topology and a sibling rule index at session start for on-demand reading.",
     skillCatalogUnconfirmed: "Project folders were scanned. The skill versions available to the session are still unconfirmed.",
     skillUnavailable: "This skill did not appear in the session catalog",
     folderProblems: "{count} folders need attention",
