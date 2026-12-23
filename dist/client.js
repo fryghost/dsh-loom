@@ -16,7 +16,9 @@ var require_bridge = __commonJS({
       "report",
       "planMigration",
       "migrateSession",
-      "searchSessions"
+      "searchSessions",
+      "getBindings",
+      "putBinding"
     ]);
     function bridgePath(endpoint) {
       return `${BRIDGE_CHANNEL2}/${BRIDGE_NAMESPACE}/${endpoint}`;
@@ -300,7 +302,7 @@ var require_sections = __commonJS({
       }
       return void 0;
     }
-    function deriveSections2({ projects, snapshot, sessionState, panelActive = false } = {}) {
+    function deriveSections2({ projects, snapshot, sessionState, sessionBindings, panelActive = false } = {}) {
       const byId = sessionState && sessionState.byId || {};
       const archived = new Set(snapshot && snapshot.archivedSessionIds || []);
       const projections = sessionState && sessionState.projectionsBySession || {};
@@ -318,8 +320,16 @@ var require_sections = __commonJS({
           claimsByWorkspaceId.set(member.workspaceId, claims);
         }
       }
+      const bindings = sessionBindings && typeof sessionBindings === "object" ? sessionBindings : {};
+      const projectIds = new Set((projects || []).map((project) => project.id));
+      const pinned = new Set(snapshot && snapshot.pinnedSessionIds || []);
       const collect = (ids) => {
-        const visible = [...new Set(ids)].map((id) => byId[id]).filter((summary) => summary !== void 0 && sessionVisible(summary, current, archived, projectionReady(summary.id))).sort((left, right) => (right.updatedAt || 0) - (left.updatedAt || 0));
+        const visible = [...new Set(ids)].map((id) => byId[id]).filter((summary) => summary !== void 0 && sessionVisible(summary, current, archived, projectionReady(summary.id))).sort((left, right) => {
+          const leftPinned = pinned.has(left.id) ? 1 : 0;
+          const rightPinned = pinned.has(right.id) ? 1 : 0;
+          if (leftPinned !== rightPinned) return rightPinned - leftPinned;
+          return (right.updatedAt || 0) - (left.updatedAt || 0);
+        });
         const blankAt = visible.findIndex((summary) => summary.blank === true);
         if (blankAt > 0) visible.unshift(...visible.splice(blankAt, 1));
         return visible;
@@ -336,27 +346,55 @@ var require_sections = __commonJS({
         ...workspace.sessionIds || [],
         ...idsByCwd.get(workspace.path) || []
       ];
-      const projectRows = (projects || []).map((project) => ({
-        key: project.id,
-        project,
-        title: project.title,
-        folders: (project.members || []).length,
-        // Where the row's New chat starts. A declared starting folder only picks a
-        // starting point; membership never privileges one folder during discovery.
-        startWorkspaceId: projectStartWorkspaceId(project),
-        sessions: collect((project.members || []).flatMap((member) => {
+      const effectiveBindingOf = (id) => {
+        const entry = bindings[id];
+        if (entry === void 0 || entry === null || typeof entry !== "object") return void 0;
+        if (entry.projectId === null) return null;
+        if (typeof entry.projectId === "string" && projectIds.has(entry.projectId)) return entry.projectId;
+        return void 0;
+      };
+      const boundIdsByProject = /* @__PURE__ */ new Map();
+      for (const id of Object.keys(bindings)) {
+        const target = effectiveBindingOf(id);
+        if (typeof target === "string") {
+          const list = boundIdsByProject.get(target) || [];
+          list.push(id);
+          boundIdsByProject.set(target, list);
+        }
+      }
+      const projectRows = (projects || []).map((project) => {
+        const memberIds = (project.members || []).flatMap((member) => {
           const workspace = workspaceById.get(member.workspaceId);
           return workspace === void 0 ? [] : workspaceSessionIds(workspace);
-        }))
-      }));
+        }).filter((id) => {
+          const bound = effectiveBindingOf(id);
+          return bound === void 0 || bound === project.id;
+        });
+        const explicitIds = boundIdsByProject.get(project.id) || [];
+        return {
+          key: project.id,
+          project,
+          title: project.title,
+          folders: (project.members || []).length,
+          // Where the row's New chat starts. A declared starting folder only picks a
+          // starting point; membership never privileges one folder during discovery.
+          startWorkspaceId: projectStartWorkspaceId(project),
+          sessions: collect([...explicitIds, ...memberIds])
+        };
+      });
       const workspaceRows = workspaces.map((workspace) => {
         const claimedBy = claimsByWorkspaceId.get(workspace.workspaceId) || [];
+        const allIds = workspaceSessionIds(workspace);
+        const ids = claimedBy.length > 0 ? allIds.filter((id) => effectiveBindingOf(id) === null) : allIds.filter((id) => {
+          const bound = effectiveBindingOf(id);
+          return bound === void 0 || bound === null;
+        });
         return {
           key: workspace.workspaceId,
           title: workspace.title || workspace.path,
           startWorkspaceId: workspace.workspaceId,
           claimedBy,
-          sessions: claimedBy.length > 0 ? [] : collect(workspaceSessionIds(workspace))
+          sessions: collect(ids)
         };
       });
       const attributed = /* @__PURE__ */ new Set();
@@ -365,7 +403,91 @@ var require_sections = __commonJS({
       const chatSessions = collect(sessionState && sessionState.ids || []).filter((summary) => !attributed.has(summary.id));
       return { projectRows, workspaceRows, chatSessions, current, highlighted };
     }
-    module2.exports = { currentSessionId, deriveSections: deriveSections2, sessionVisible };
+    function deriveRecentSessions2({ projectRows = [], workspaceRows = [], chatSessions = [], snapshot } = {}) {
+      const pinned = new Set(snapshot && snapshot.pinnedSessionIds || []);
+      const workspaces = snapshot && snapshot.items || [];
+      const workspaceTitleByPath = /* @__PURE__ */ new Map();
+      for (const ws of workspaces) {
+        if (typeof ws?.path === "string" && ws.path.length > 0) {
+          workspaceTitleByPath.set(ws.path, ws.title || ws.path);
+        }
+      }
+      const bySessionId = /* @__PURE__ */ new Map();
+      const upsert = (summary, meta) => {
+        if (!summary || typeof summary.id !== "string" || bySessionId.has(summary.id)) return;
+        const workspaceTitle = meta.workspaceTitle || (typeof summary.cwd === "string" ? workspaceTitleByPath.get(summary.cwd) : void 0);
+        bySessionId.set(summary.id, {
+          ...summary,
+          pinned: pinned.has(summary.id),
+          projectId: meta.projectId,
+          projectTitle: meta.projectTitle,
+          workspaceTitle
+        });
+      };
+      for (const row of projectRows) {
+        for (const summary of row.sessions || []) {
+          upsert(summary, { projectId: row.key, projectTitle: row.title });
+        }
+      }
+      for (const row of workspaceRows) {
+        for (const summary of row.sessions || []) {
+          upsert(summary, { workspaceTitle: row.title });
+        }
+      }
+      for (const summary of chatSessions) {
+        upsert(summary, {});
+      }
+      return [...bySessionId.values()].sort((left, right) => (right.updatedAt || 0) - (left.updatedAt || 0));
+    }
+    var DAY_MS = 24 * 60 * 60 * 1e3;
+    function partitionSessionBuckets2(sessions = [], options = {}) {
+      const pinned = options.pinnedIds instanceof Set ? options.pinnedIds : new Set(options.pinnedIds || []);
+      const now = typeof options.now === "number" ? options.now : Date.now();
+      const recentCutoff = now - (options.recentDays ?? 7) * DAY_MS;
+      const monthCutoff = now - (options.monthDays ?? 30) * DAY_MS;
+      const flatThreshold = options.flatThreshold ?? 5;
+      const pinnedAndBlank = [];
+      const rest = [];
+      for (const summary of sessions) {
+        if (summary.blank === true || pinned.has(summary.id)) {
+          pinnedAndBlank.push(summary);
+        } else {
+          rest.push(summary);
+        }
+      }
+      if (rest.length <= flatThreshold) {
+        return {
+          useBuckets: false,
+          pinnedAndBlank,
+          recent: rest,
+          month: [],
+          older: []
+        };
+      }
+      const recent = [];
+      const month = [];
+      const older = [];
+      for (const summary of rest) {
+        const ts = typeof summary.updatedAt === "number" ? summary.updatedAt : now;
+        if (ts >= recentCutoff) recent.push(summary);
+        else if (ts >= monthCutoff) month.push(summary);
+        else older.push(summary);
+      }
+      return {
+        useBuckets: true,
+        pinnedAndBlank,
+        recent,
+        month,
+        older
+      };
+    }
+    module2.exports = {
+      currentSessionId,
+      deriveRecentSessions: deriveRecentSessions2,
+      deriveSections: deriveSections2,
+      partitionSessionBuckets: partitionSessionBuckets2,
+      sessionVisible
+    };
   }
 });
 
@@ -732,7 +854,7 @@ var {
 var h = React.createElement;
 var NS = "dsh-loom";
 var { BRIDGE_CHANNEL, bridgeEndpoint } = require_bridge();
-var { deriveSections } = require_sections();
+var { deriveRecentSessions, deriveSections, partitionSessionBuckets } = require_sections();
 var { createSearchPanel, PANEL_ID } = require_search_panel();
 var { mergeMembers, normalizeComparablePath: comparablePath } = require_manifest();
 var dictionaries = {
@@ -935,7 +1057,21 @@ var dictionaries = {
     collapseToolsCount: "\u6536\u8D77\u5DE5\u5177\u680F\uFF08{count}\uFF09",
     expandToolsCount: "\u5C55\u5F00\u5DE5\u5177\u680F\uFF08{count}\uFF09",
     noMatchesInTab: "\u5F53\u524D\u5206\u7C7B\u6CA1\u6709\u5339\u914D\u7684\u4F1A\u8BDD",
-    switchToMatches: "\u67E5\u770B\u300C{tab}\u300D\u4E2D\u7684 {count} \u6761\u7ED3\u679C"
+    switchToMatches: "\u67E5\u770B\u300C{tab}\u300D\u4E2D\u7684 {count} \u6761\u7ED3\u679C",
+    sectionRecent: "\u6700\u8FD1",
+    recentEmpty: "\u8FD8\u6CA1\u6709\u8FD1\u671F\u4F1A\u8BDD",
+    pinSession: "\u7F6E\u9876",
+    unpinSession: "\u53D6\u6D88\u7F6E\u9876",
+    pinnedBadge: "\u7F6E\u9876",
+    bucketRecent: "\u8FD1 7 \u5929",
+    bucketMonth: "\u8FD1 30 \u5929",
+    bucketOlder: "\u66F4\u65E9",
+    bucketHistory: "\u66F4\u65E9\u7684\u4F1A\u8BDD",
+    bucketCollapse: "\u6536\u8D77\u66F4\u65E9\u7684\u4F1A\u8BDD",
+    assignProject: "\u5F52\u5C5E\u5230\u9879\u76EE\u2026",
+    assignProjectTitle: "\u8BBE\u7F6E\u4F1A\u8BDD\u5F52\u5C5E\u9879\u76EE",
+    assignStandalone: "\u72EC\u7ACB\u5DE5\u4F5C\u533A\u4F1A\u8BDD\uFF08\u4E0D\u5F52\u5C5E\u4EFB\u4F55\u9879\u76EE\uFF09",
+    assignAuto: "\u81EA\u52A8\u6309\u76EE\u5F55\u5F52\u5C5E\uFF08\u6E05\u9664\u7ED1\u5B9A\uFF09"
   },
   en: {
     projects: "Projects",
@@ -1136,7 +1272,21 @@ var dictionaries = {
     collapseToolsCount: "Collapse toolbar ({count})",
     expandToolsCount: "Expand toolbar ({count})",
     noMatchesInTab: "No matching sessions in this tab",
-    switchToMatches: "View {count} matches in {tab}"
+    switchToMatches: "View {count} matches in {tab}",
+    sectionRecent: "Recent",
+    recentEmpty: "No recent sessions yet",
+    pinSession: "Pin",
+    unpinSession: "Unpin",
+    pinnedBadge: "Pinned",
+    bucketRecent: "Last 7 days",
+    bucketMonth: "Last 30 days",
+    bucketOlder: "Older",
+    bucketHistory: "Earlier sessions",
+    bucketCollapse: "Hide earlier sessions",
+    assignProject: "Assign to project\u2026",
+    assignProjectTitle: "Assign session to project",
+    assignStandalone: "Standalone workspace session (no project)",
+    assignAuto: "Auto by folder (clear binding)"
   }
 };
 var STYLES = `
@@ -1321,6 +1471,107 @@ var STYLES = `
   border-top: 0.5px solid var(--dsw-alias-border-l3);
 }
 .loom-preflight-actions-lead { margin-inline-end: auto; }
+.loom-row-main {
+  flex: 1 1 auto; min-width: 0;
+  display: flex; flex-direction: column; gap: 0;
+}
+.loom-row-title-line {
+  display: flex; align-items: center; gap: 5px; min-width: 0;
+  line-height: 19px;
+}
+.loom-row-meta {
+  font-size: 11px; line-height: 14px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.loom-pin-tag {
+  flex: none;
+  font-size: 10px; line-height: 14px;
+  padding: 0 4px; border-radius: 4px;
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-interactive-bg-hover);
+  border: 0.5px solid var(--dsw-alias-border-l3);
+}
+.loom-group-glyph-project {
+  color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 82%, var(--dsw-alias-label-secondary));
+}
+.loom-bucket-toggle {
+  display: flex; align-items: center; gap: 4px;
+  margin-inline-start: calc(var(--dsh-sidebar-row-padding, 12px) + 12px);
+  width: calc(100% - var(--dsh-sidebar-row-padding, 12px) - 12px);
+  height: 26px; box-sizing: border-box;
+  appearance: none; background: transparent;
+  padding-inline: 7px calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px));
+  border: none;
+  border-inline: var(--dsh-sidebar-paint-inset, 3px) solid transparent;
+  border-radius: var(--dsw-radius-md, 8px);
+  background-clip: padding-box;
+  font: inherit; font-size: 12px; line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+  opacity: 0.78;
+  cursor: pointer; text-align: left; user-select: none;
+}
+.loom-bucket-toggle:hover {
+  opacity: 1;
+  background-color: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+}
+.loom-bucket-chevron {
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: transform 150ms var(--ds-ease-in-out);
+}
+.loom-bucket-chevron-closed { transform: rotate(-90deg); }
+.loom-history-list {
+  display: flex; flex-direction: column;
+}
+.loom-history-list .loom-row {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px;
+}
+.loom-history-list .loom-row:hover,
+.loom-history-list .loom-row-current {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+.loom-history-more {
+  margin-inline-start: calc(var(--dsh-sidebar-row-padding, 12px) + 12px);
+  width: calc(100% - var(--dsh-sidebar-row-padding, 12px) - 12px);
+  height: 26px; box-sizing: border-box;
+  padding-inline: 7px calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px));
+  border: none;
+  border-inline: var(--dsh-sidebar-paint-inset, 3px) solid transparent;
+  border-radius: var(--dsw-radius-md, 8px);
+  background: transparent; background-clip: padding-box;
+  color: var(--dsw-alias-label-tertiary); opacity: 0.78;
+  cursor: pointer; text-align: left;
+  font: inherit; font-size: 12px; line-height: 18px;
+}
+.loom-history-more:hover {
+  opacity: 1;
+  color: var(--dsw-alias-label-primary);
+  background-color: var(--dsw-alias-interactive-bg-hover);
+}
+.loom-assign-list {
+  display: flex; flex-direction: column; gap: 6px;
+}
+.loom-assign-option {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; box-sizing: border-box;
+  appearance: none;
+  padding: 8px 12px; border-radius: 8px;
+  background: var(--dsw-alias-bg-base);
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  color: var(--dsw-alias-label-primary);
+  font: inherit; font-size: 13px; line-height: 20px;
+  cursor: pointer; text-align: left;
+}
+.loom-assign-option:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.loom-assign-option-active {
+  border-color: var(--dsw-alias-border-l1);
+  font-weight: 500;
+}
 .loom-muted { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 20px; }
 .loom-warn { color: var(--dsw-alias-state-warn-primary); font-size: 12px; line-height: 20px; }
 
@@ -1493,8 +1744,13 @@ var STYLES = `
 .loom-pick-missing .loom-pick-name { color: var(--dsw-alias-label-secondary); }
 .loom-pick-missing .loom-pick-path { color: var(--dsw-alias-state-warn-primary); }
 .loom-pick-default {
-  flex: none; display: flex; align-items: center; gap: 6px;
+  flex: none; display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 8px; border-radius: 6px; cursor: pointer; user-select: none;
   font-size: 12px; line-height: 20px; color: var(--dsw-alias-label-secondary);
+}
+.loom-pick-default:hover {
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
 }
 
 /* \u2500\u2500 sidebar browser: \u9879\u76EE / \u5DE5\u4F5C\u533A / \u804A\u5929 \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
@@ -1690,11 +1946,11 @@ var STYLES = `
 }
 .loom-search-entry:disabled { opacity: .55; cursor: default; }
 
-/* 2B: three-way icon segmented tabs below the search bar. */
+/* 2B: four-way compact segmented tabs below the search bar. */
 .loom-tabs {
   flex: none;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 2px;
   margin: 0 var(--dsh-sidebar-paint-inset, 3px) 6px;
   padding: 2px;
@@ -1755,9 +2011,10 @@ var STYLES = `
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  height: 26px;
-  margin-bottom: 2px;
-  padding: 0 6px 0 var(--dsh-sidebar-row-padding, 12px);
+  height: 28px;
+  margin-bottom: 6px;
+  padding: 0 6px 4px var(--dsh-sidebar-row-padding, 12px);
+  border-bottom: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l3) 75%, transparent);
   color: var(--dsw-alias-label-tertiary);
   font-size: 12px;
   line-height: 18px;
@@ -1854,7 +2111,17 @@ var STYLES = `
    and --dsh-sidebar-row-padding so hover fills align edge-to-edge with DSH's
    native SidebarRoot rows.
    NO BACKTICKS ANYWHERE IN THIS STYLESHEET TEMPLATE LITERAL. */
-.loom-group { display: flex; flex-direction: column; }
+.loom-group { display: flex; flex-direction: column; margin-bottom: 2px; }
+.loom-group-open {
+  margin-bottom: 10px;
+  padding-bottom: 6px;
+  border-bottom: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l3) 55%, transparent);
+}
+.loom-group-open:last-child {
+  margin-bottom: 2px;
+  padding-bottom: 0;
+  border-bottom: none;
+}
 .loom-group-head {
   display: flex; align-items: center; gap: var(--dsh-sidebar-label-gap, 6px);
   height: 32px;
@@ -1869,7 +2136,7 @@ var STYLES = `
 .loom-group-name {
   flex: 1; min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: 13.5px; line-height: 20px; font-weight: 500;
+  font-size: 13.5px; line-height: 20px; font-weight: 600;
 }
 .loom-claimed {
   flex: 0 1 auto; min-width: 0;
@@ -1900,22 +2167,43 @@ var STYLES = `
 .loom-group-head.loom-menu-open .loom-group-chevron { display: inline-flex; }
 .loom-twisty-collapsed { transform: rotate(-90deg); }
 
-/* Children container: clean indent without a heavy vertical guide line. */
-.loom-children { display: flex; flex-direction: column; }
-.loom-children .loom-row { --loom-indent: 12px; }
+/* Children container: subtle vertical tree stem aligned under group icon center. */
+.loom-children {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding-top: 2px;
+}
+.loom-children::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  bottom: 6px;
+  left: calc(var(--dsh-sidebar-row-padding, 12px) + 7.5px);
+  width: 1px;
+  background: color-mix(in srgb, var(--dsw-alias-border-l3) 85%, transparent);
+  pointer-events: none;
+}
+.loom-children .loom-row {
+  margin-inline-start: calc(var(--dsh-sidebar-row-padding, 12px) + 12px);
+  width: calc(100% - var(--dsh-sidebar-row-padding, 12px) - 12px);
+  --loom-indent: 0px;
+  padding-inline-start: 7px;
+}
 .loom-children-flat { display: flex; flex-direction: column; }
 .loom-children-flat .loom-row { --loom-indent: 0px; }
 
 .loom-row {
   display: flex; align-items: center; gap: 6px;
-  width: 100%; height: 32px;
+  width: 100%; min-height: 32px; box-sizing: border-box;
+  padding-block: 4px;
   padding-inline-start: calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px) + var(--loom-indent, 0px));
   padding-inline-end: calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px));
   border: none;
   border-inline: var(--dsh-sidebar-paint-inset, 3px) solid transparent;
   border-radius: var(--dsw-radius-md, 8px);
   background: transparent; background-clip: padding-box;
-  color: var(--dsw-alias-label-secondary);
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 86%, var(--dsw-alias-label-secondary));
   cursor: pointer; text-align: left; user-select: none;
   font-size: 13.5px; line-height: 20px;
 }
@@ -1966,17 +2254,24 @@ var STYLES = `
 .loom-icon-btn:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
 
 .loom-more {
-  height: 28px;
-  padding-inline-start: calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px) + 12px);
-  padding-inline-end: calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px));
-  border: none; border-radius: var(--dsw-radius-md, 8px);
-  background: transparent; color: var(--dsw-alias-label-tertiary);
+  margin-inline-start: calc(var(--dsh-sidebar-row-padding, 12px) + 12px);
+  width: calc(100% - var(--dsh-sidebar-row-padding, 12px) - 12px);
+  height: 26px; box-sizing: border-box;
+  padding-inline: 7px calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px));
+  border: none;
+  border-inline: var(--dsh-sidebar-paint-inset, 3px) solid transparent;
+  border-radius: var(--dsw-radius-md, 8px);
+  background: transparent; background-clip: padding-box;
+  color: var(--dsw-alias-label-tertiary);
   cursor: pointer; text-align: left;
   font-size: 12px; line-height: 20px;
 }
-.loom-more:hover { color: var(--dsw-alias-label-primary); }
+.loom-more:hover {
+  color: var(--dsw-alias-label-primary);
+  background-color: var(--dsw-alias-interactive-bg-hover);
+}
 .loom-empty-section {
-  padding: 8px calc(var(--dsh-sidebar-row-padding, 12px));
+  padding: 6px var(--dsh-sidebar-row-padding, 12px) 6px calc(var(--dsh-sidebar-row-padding, 12px) + 22px);
   color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 18px;
 }
 .loom-warn-note {
@@ -2040,6 +2335,8 @@ function createBridge(ctx) {
   return {
     getManifest: () => call("getManifest"),
     putManifest: (manifest) => call("putManifest", { manifest }),
+    getBindings: () => call("getBindings"),
+    putBinding: (sessionId, projectId) => call("putBinding", { sessionId, projectId }),
     preflight: (projectId, activeWorkspaceId, refresh) => call("preflight", { projectId, activeWorkspaceId, refresh }),
     planMigration: (sessionId, targetWorkspaceId) => call("planMigration", { sessionId, targetWorkspaceId }),
     migrateSession: (sessionId, targetWorkspaceId) => call("migrateSession", { sessionId, targetWorkspaceId }),
@@ -2542,20 +2839,25 @@ function ProjectEditor({ project, workspaces, onSave, onClose, t }) {
       h(
         "div",
         { className: "loom-picker" },
-        // The whole row is a label, so clicking anywhere toggles membership —
-        // role button, note input, and default-start radio stop propagation.
+        // Use a `div` row rather than an outer `label`: an outer `label`
+        // forwards clicks on the default-start radio text to the first input
+        // (the membership checkbox), making the radio hard to hit.
         rows.map((row) => {
           const isSelected = selected.has(row.workspaceId);
           const currentRole = rolesById[row.workspaceId] ?? row.role;
+          const checkboxId = `loom-pick-${row.workspaceId}`;
           return h(
-            "label",
+            "div",
             {
               key: row.workspaceId,
-              className: row.missing ? "loom-pick loom-pick-missing" : "loom-pick"
+              className: row.missing ? "loom-pick loom-pick-missing" : "loom-pick",
+              onClick: () => toggle(row.workspaceId)
             },
             h("input", {
+              id: checkboxId,
               type: "checkbox",
               checked: isSelected,
+              onClick: (event) => event.stopPropagation(),
               onChange: () => toggle(row.workspaceId)
             }),
             h(
@@ -2571,7 +2873,6 @@ function ProjectEditor({ project, workspaces, onSave, onClose, t }) {
                   title: t("toggleRoleHint"),
                   "aria-label": `${row.title}: ${roleLabel(t, currentRole)}`,
                   onClick: (event) => {
-                    event.preventDefault();
                     event.stopPropagation();
                     toggleRole(row.workspaceId);
                   }
@@ -2588,22 +2889,18 @@ function ProjectEditor({ project, workspaces, onSave, onClose, t }) {
                 maxLength: 200,
                 placeholder: t("memberNotePlaceholder"),
                 "aria-label": `${row.title} note`,
-                onClick: (event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                },
+                onClick: (event) => event.stopPropagation(),
                 onChange: (event) => setMemberNote(row.workspaceId, event.target.value)
               })
             ),
-            // The starting folder is a per-project preference, not a rank: it
-            // never privileges one folder during discovery. It only appears for a
-            // member, because a folder that is not in the project cannot be its
-            // starting point — a disabled radio on every row was pure noise.
+            // Own `<label>` for the radio so clicking anywhere on the circle
+            // or the "默认起点" text selects it without toggling the checkbox.
             isSelected && h(
-              "span",
+              "label",
               {
                 className: "loom-pick-default",
-                title: t("defaultStart")
+                title: t("defaultStart"),
+                onClick: (event) => event.stopPropagation()
               },
               h("input", {
                 type: "radio",
@@ -2725,13 +3022,29 @@ function readSetStorage(key) {
 function writeSetStorage(key, set) {
   writeStorage(key, JSON.stringify([...set]));
 }
-function SessionRow({ summary, current, onClick, onRename, onFork, onArchive, onMigrate, t }) {
+function SessionRow({
+  summary,
+  current,
+  pinned = false,
+  subtitle,
+  tooltipHint,
+  onClick,
+  onRename,
+  onFork,
+  onArchive,
+  onMigrate,
+  onTogglePin,
+  onAssignProject,
+  t
+}) {
   const title = summary.displayTitle || t("untitled");
   const settled = summary.blank !== true;
   const [menuOpen, setMenuOpen] = React.useState(false);
   const items = [
+    ...onTogglePin ? [{ id: "pin", label: t(pinned ? "unpinSession" : "pinSession"), icon: h(IconChevronUpOutlineRegular, { size: 16 }) }] : [],
     { id: "rename", label: t("rename"), icon: h(IconEditOutlineRegular, null) },
     { id: "fork", label: t("fork"), icon: h(IconBranchOutlineRegular, null) },
+    ...onAssignProject ? [{ id: "assign", label: t("assignProject"), icon: h(IconLayersOutlineRegular, { size: 16 }) }] : [],
     // "Move to another workspace" is a COPY plus an archive, never a rewrite:
     // DSH stores a session's directory in an immutable header. The dialog
     // states that before anything happens — see `MigrateModal`.
@@ -2749,7 +3062,7 @@ function SessionRow({ summary, current, onClick, onRename, onFork, onArchive, on
         current === true ? "loom-row-current" : "",
         menuOpen ? "loom-menu-open" : ""
       ].filter((part) => part.length > 0).join(" "),
-      title,
+      title: (subtitle || tooltipHint) && (subtitle || tooltipHint) !== title ? `${title} \u2014 ${subtitle || tooltipHint}` : title,
       onClick,
       onKeyDown: (event) => {
         if (event.key === "Enter" || event.key === " ") {
@@ -2763,7 +3076,17 @@ function SessionRow({ summary, current, onClick, onRename, onFork, onArchive, on
       { className: "loom-running-dot" },
       h(StateDot, { state: "ongoing", size: 8 })
     ),
-    h("span", { className: "loom-title" }, title),
+    h(
+      "span",
+      { className: "loom-row-main" },
+      h(
+        "span",
+        { className: "loom-row-title-line" },
+        h("span", { className: "loom-title" }, title),
+        pinned && h("span", { className: "loom-pin-tag" }, t("pinnedBadge"))
+      ),
+      subtitle && subtitle !== title && h("span", { className: "loom-row-meta" }, subtitle)
+    ),
     settled && h("span", { className: "loom-time" }, sessionTime(summary, t)),
     // Actions take the timestamp's place, so the row does not reflow on hover.
     settled && h(
@@ -2774,8 +3097,10 @@ function SessionRow({ summary, current, onClick, onRename, onFork, onArchive, on
         items,
         onOpenChange: setMenuOpen,
         onSelect: (id) => {
+          if (id === "pin" && onTogglePin) onTogglePin(summary.id, pinned);
           if (id === "rename") onRename(summary.id, title);
           if (id === "fork") onFork(summary.id);
+          if (id === "assign" && onAssignProject) onAssignProject(summary.id, title);
           if (id === "migrate") onMigrate(summary.id, title);
           if (id === "archive") onArchive(summary.id);
         }
@@ -2798,21 +3123,53 @@ function LoomGroup({
   onFork,
   onArchive,
   onMigrate,
+  onTogglePin,
+  onAssignProject,
+  pinnedIds,
+  searched = false,
+  workspaceTitleByPath,
   currentId,
   claimedBy,
   t
 }) {
   const open = !isCollapsed;
   const showAll = isExpanded;
-  const PREVIEW = 4;
-  const shown = showAll ? row.sessions : row.sessions.slice(0, PREVIEW);
-  const hidden = row.sessions.length - PREVIEW;
+  const PREVIEW = 5;
+  const HISTORY_PREVIEW = 10;
   const claimed = Array.isArray(claimedBy) && claimedBy.length > 0;
   const [menuOpen, setMenuOpen] = React.useState(false);
+  const [historyOpen, setHistoryOpen] = React.useState(false);
+  const [historyShowAll, setHistoryShowAll] = React.useState(false);
   const GroupIcon = kind === "project" ? IconLayersOutlineRegular : IconFolderCloseRegular;
+  const buckets = partitionSessionBuckets(row.sessions, { pinnedIds });
+  const renderSession = (summary) => {
+    const tooltipHint = kind === "project" && workspaceTitleByPath && typeof summary.cwd === "string" ? workspaceTitleByPath.get(summary.cwd) : void 0;
+    return h(SessionRow, {
+      key: summary.id,
+      summary,
+      current: summary.id === currentId,
+      pinned: pinnedIds?.has(summary.id) === true,
+      tooltipHint,
+      onClick: () => onOpen(summary.id),
+      onRename,
+      onFork,
+      onArchive,
+      onMigrate,
+      onTogglePin,
+      onAssignProject,
+      t
+    });
+  };
+  const recentShown = showAll || searched ? buckets.recent : buckets.recent.slice(0, PREVIEW);
+  const recentHidden = searched ? 0 : Math.max(0, buckets.recent.length - PREVIEW);
+  const historyAll = [...buckets.month, ...buckets.older];
+  const historyCount = historyAll.length;
+  const showHistory = searched || historyOpen;
+  const historyShown = searched || historyShowAll ? historyAll : historyAll.slice(0, HISTORY_PREVIEW);
+  const historyHidden = searched || historyShowAll ? 0 : Math.max(0, historyCount - HISTORY_PREVIEW);
   return h(
     "div",
-    { className: "loom-group" },
+    { className: open && row.sessions.length > 0 ? "loom-group loom-group-open" : "loom-group" },
     h(
       "div",
       {
@@ -2831,11 +3188,10 @@ function LoomGroup({
       h(
         "span",
         { className: "loom-slot" },
-        h(
-          "span",
-          { className: "loom-group-glyph", "aria-hidden": "true" },
-          h(GroupIcon, { size: 14 })
-        ),
+        h("span", {
+          className: kind === "project" ? "loom-group-glyph loom-group-glyph-project" : "loom-group-glyph",
+          "aria-hidden": "true"
+        }, h(GroupIcon, { size: 14 })),
         h("span", {
           className: open ? "loom-group-chevron" : "loom-group-chevron loom-twisty-collapsed",
           "aria-hidden": "true"
@@ -2877,22 +3233,45 @@ function LoomGroup({
     open && h(
       "div",
       { className: "loom-children" },
-      row.sessions.length === 0 ? h("div", { className: "loom-empty-section" }, claimed ? t("claimedElsewhere") : t("noSessions")) : shown.map((summary) => h(SessionRow, {
-        key: summary.id,
-        summary,
-        current: summary.id === currentId,
-        onClick: () => onOpen(summary.id),
-        onRename,
-        onFork,
-        onArchive,
-        onMigrate,
-        t
-      })),
-      hidden > 0 && h("button", {
-        type: "button",
-        className: "loom-more",
-        onClick: () => onToggleExpand(row.key)
-      }, showAll ? t("showLess") : interpolate(t("showMore"), { count: hidden }))
+      row.sessions.length === 0 ? h("div", { className: "loom-empty-section" }, claimed ? t("claimedElsewhere") : t("noSessions")) : !buckets.useBuckets ? [...buckets.pinnedAndBlank, ...buckets.recent].map(renderSession) : h(
+        React.Fragment,
+        null,
+        buckets.pinnedAndBlank.map(renderSession),
+        recentShown.map(renderSession),
+        recentHidden > 0 && h("button", {
+          type: "button",
+          className: "loom-more",
+          onClick: () => onToggleExpand(row.key)
+        }, showAll ? t("showLess") : interpolate(t("showMore"), { count: recentHidden })),
+        historyCount > 0 && h(
+          React.Fragment,
+          null,
+          h(
+            "button",
+            {
+              type: "button",
+              className: "loom-bucket-toggle",
+              "aria-expanded": showHistory,
+              onClick: () => setHistoryOpen((prev) => !prev)
+            },
+            h("span", null, `${showHistory ? t("bucketCollapse") : t("bucketHistory")} \xB7 ${historyCount}`),
+            h("span", {
+              className: showHistory ? "loom-bucket-chevron" : "loom-bucket-chevron loom-bucket-chevron-closed",
+              "aria-hidden": "true"
+            }, h(IconChevronDownOutlineRegular, { size: 11 }))
+          ),
+          showHistory && h(
+            "div",
+            { className: "loom-history-list" },
+            historyShown.map(renderSession),
+            historyHidden > 0 && h("button", {
+              type: "button",
+              className: "loom-history-more",
+              onClick: () => setHistoryShowAll(true)
+            }, interpolate(t("showMore"), { count: historyHidden }))
+          )
+        )
+      )
     )
   );
 }
@@ -3043,11 +3422,12 @@ function createToolsCollapseAction(ctx) {
     );
   };
 }
-var VALID_TABS = /* @__PURE__ */ new Set(["projects", "workspaces", "chats"]);
+var VALID_TABS = /* @__PURE__ */ new Set(["recent", "projects", "workspaces", "chats"]);
 function LoomSidebar({
   projects,
   snapshot,
   sessionState,
+  sessionBindings,
   panelActive,
   t,
   manifestReady = true,
@@ -3062,6 +3442,8 @@ function LoomSidebar({
   onForkSession,
   onArchiveSession,
   onMigrateSession,
+  onTogglePin,
+  onAssignProject,
   onNewWorkspace,
   onRenameWorkspace,
   onDeleteWorkspace,
@@ -3078,18 +3460,52 @@ function LoomSidebar({
   });
   const [collapsed, setCollapsed] = React.useState(() => readSetStorage(STORAGE_KEYS.collapsedGroups));
   const [expanded, setExpanded] = React.useState(() => readSetStorage(STORAGE_KEYS.expandedGroups));
+  const [recentExpanded, setRecentExpanded] = React.useState(false);
   const setActiveTab = React.useCallback((tab) => {
     setActiveTabState(tab);
     writeStorage(STORAGE_KEYS.activeTab, tab);
   }, []);
   const derived = React.useMemo(
-    () => deriveSections({ projects, snapshot, sessionState, panelActive }),
-    [projects, snapshot, sessionState, panelActive]
+    () => deriveSections({ projects, snapshot, sessionState, sessionBindings, panelActive }),
+    [projects, snapshot, sessionState, sessionBindings, panelActive]
+  );
+  const pinnedIds = React.useMemo(
+    () => new Set(snapshot && snapshot.pinnedSessionIds || []),
+    [snapshot]
+  );
+  const workspaceTitleByPath = React.useMemo(() => {
+    const map = /* @__PURE__ */ new Map();
+    for (const ws of snapshot && snapshot.items || []) {
+      if (typeof ws?.path === "string" && ws.path.length > 0) {
+        map.set(ws.path, ws.title || ws.path);
+      }
+    }
+    return map;
+  }, [snapshot]);
+  const sortedProjectRows = React.useMemo(() => {
+    const latestOf = (row) => {
+      let max = -1;
+      for (const s of row.sessions || []) {
+        if (typeof s.updatedAt === "number" && s.updatedAt > max) max = s.updatedAt;
+      }
+      return max;
+    };
+    return [...derived.projectRows].sort((left, right) => latestOf(right) - latestOf(left));
+  }, [derived.projectRows]);
+  const allRecentSessions = React.useMemo(
+    () => deriveRecentSessions({
+      projectRows: derived.projectRows,
+      workspaceRows: derived.workspaceRows,
+      chatSessions: derived.chatSessions,
+      snapshot
+    }),
+    [derived.projectRows, derived.workspaceRows, derived.chatSessions, snapshot]
   );
   const needle = query.trim().toLowerCase();
   const keep = (summary) => needle === "" || String(summary.displayTitle ?? "").toLowerCase().includes(needle);
   const narrow = (rows) => needle === "" ? rows : rows.map((row) => ({ ...row, sessions: row.sessions.filter(keep) })).filter((row) => row.sessions.length > 0 || String(row.title ?? "").toLowerCase().includes(needle));
-  const projectRows = narrow(derived.projectRows);
+  const recentSessions = allRecentSessions.filter((summary) => needle === "" || String(summary.displayTitle ?? "").toLowerCase().includes(needle) || String(summary.projectTitle ?? "").toLowerCase().includes(needle) || String(summary.workspaceTitle ?? "").toLowerCase().includes(needle));
+  const projectRows = narrow(sortedProjectRows);
   const workspaceRows = narrow(derived.workspaceRows);
   const chatSessions = derived.chatSessions.filter(keep);
   const searched = needle !== "";
@@ -3103,6 +3519,7 @@ function LoomSidebar({
   const toggleCollapse = togglePersisted(setCollapsed, STORAGE_KEYS.collapsedGroups);
   const toggleExpand = togglePersisted(setExpanded, STORAGE_KEYS.expandedGroups);
   const tabs = [
+    { id: "recent", label: t("sectionRecent"), icon: IconListPenOutlineRegular, count: recentSessions.length },
     { id: "projects", label: t("sectionProjects"), icon: IconLayersOutlineRegular, count: projectRows.length },
     { id: "workspaces", label: t("sectionWorkspaces"), icon: IconFolderCloseRegular, count: workspaceRows.length },
     { id: "chats", label: t("sectionChats"), icon: IconNewChatOutlineRegular, count: chatSessions.length }
@@ -3118,11 +3535,16 @@ function LoomSidebar({
     onToggleCollapse: toggleCollapse,
     onToggleExpand: toggleExpand,
     onOpen: onOpenSession,
-    onNew: (target) => onStartSession(target.startWorkspaceId),
+    onNew: (target) => onStartSession(target.startWorkspaceId, target.project.id),
     onRename: onRenameSession,
     onFork: onForkSession,
     onArchive: onArchiveSession,
     onMigrate: onMigrateSession,
+    onTogglePin,
+    onAssignProject,
+    pinnedIds,
+    searched,
+    workspaceTitleByPath,
     currentId: derived.highlighted,
     t,
     menu: {
@@ -3148,11 +3570,16 @@ function LoomSidebar({
     onToggleCollapse: toggleCollapse,
     onToggleExpand: toggleExpand,
     onOpen: onOpenSession,
-    onNew: (target) => onStartSession(target.startWorkspaceId),
+    onNew: (target) => onStartSession(target.startWorkspaceId, null),
     onRename: onRenameSession,
     onFork: onForkSession,
     onArchive: onArchiveSession,
     onMigrate: onMigrateSession,
+    onTogglePin,
+    onAssignProject,
+    pinnedIds,
+    searched,
+    workspaceTitleByPath,
     menu: {
       label: t("workspaceActions"),
       items: [
@@ -3169,6 +3596,7 @@ function LoomSidebar({
     t
   });
   const tabBarAction = () => {
+    if (activeTab === "recent") return null;
     if (activeTab === "projects") {
       return h("button", {
         type: "button",
@@ -3227,6 +3655,41 @@ function LoomSidebar({
         }, interpolate(t("switchToMatches"), { tab: other.label, count: other.count })))
       );
     }
+    if (activeTab === "recent") {
+      if (recentSessions.length === 0) {
+        return h("div", { className: "loom-empty-section" }, t("recentEmpty"));
+      }
+      const RECENT_PREVIEW = 20;
+      const shown = recentExpanded || searched ? recentSessions : recentSessions.slice(0, RECENT_PREVIEW);
+      const hidden = searched ? 0 : Math.max(0, recentSessions.length - RECENT_PREVIEW);
+      return h(
+        "div",
+        { className: "loom-children-flat" },
+        shown.map((summary) => {
+          const subtitle = summary.projectTitle && summary.workspaceTitle ? `${summary.projectTitle} \xB7 ${summary.workspaceTitle}` : summary.projectTitle || summary.workspaceTitle || t("sectionChats");
+          return h(SessionRow, {
+            key: summary.id,
+            summary,
+            current: summary.id === derived.highlighted,
+            pinned: summary.pinned === true,
+            subtitle,
+            onClick: () => onOpenSession(summary.id),
+            onRename: onRenameSession,
+            onFork: onForkSession,
+            onArchive: onArchiveSession,
+            onMigrate: onMigrateSession,
+            onTogglePin,
+            onAssignProject,
+            t
+          });
+        }),
+        hidden > 0 && h("button", {
+          type: "button",
+          className: "loom-more",
+          onClick: () => setRecentExpanded((prev) => !prev)
+        }, recentExpanded ? t("showLess") : interpolate(t("showMore"), { count: hidden }))
+      );
+    }
     if (activeTab === "projects") {
       return projectRows.length === 0 ? h("div", { className: "loom-empty-section" }, t("noProjects")) : projectRows.map(renderProjectRow);
     }
@@ -3244,11 +3707,14 @@ function LoomSidebar({
         key: summary.id,
         summary,
         current: summary.id === derived.highlighted,
+        pinned: pinnedIds.has(summary.id),
         onClick: () => onOpenSession(summary.id),
         onRename: onRenameSession,
         onFork: onForkSession,
         onArchive: onArchiveSession,
         onMigrate: onMigrateSession,
+        onTogglePin,
+        onAssignProject,
         t
       }))
     );
@@ -3308,10 +3774,9 @@ function LoomSidebar({
             h(
               "span",
               { className: "loom-tab-glyph", "aria-hidden": "true" },
-              h(tab.icon, { size: 14 })
+              h(tab.icon, { size: 13 })
             ),
-            h("span", { className: "loom-tab-label" }, tab.label),
-            h("span", { className: "loom-tab-count" }, String(tab.count))
+            h("span", { className: "loom-tab-label" }, tab.label)
           );
         })
       ),
@@ -3331,6 +3796,44 @@ function LoomSidebar({
       role: "tabpanel",
       ref: bindScrollerRef
     }, renderActiveContent())
+  );
+}
+function AssignProjectModal({ sessionTitle, currentBinding, projects, onSelect, onClose, t }) {
+  return h(
+    Modal,
+    {
+      open: true,
+      onClose,
+      title: t("assignProjectTitle"),
+      description: sessionTitle,
+      closeLabel: t("cancel"),
+      footer: h(Button, { variant: "outline", onClick: onClose }, t("cancel"))
+    },
+    h(
+      "div",
+      { className: "loom-assign-list" },
+      ...(projects ?? []).map((project) => h(
+        "button",
+        {
+          key: project.id,
+          type: "button",
+          className: currentBinding === project.id ? "loom-assign-option loom-assign-option-active" : "loom-assign-option",
+          onClick: () => onSelect(project.id)
+        },
+        h("span", null, project.title || project.id),
+        h("span", { className: "loom-muted" }, interpolate(t("folderCount"), { count: (project.members || []).length }))
+      )),
+      h("button", {
+        type: "button",
+        className: currentBinding === null ? "loom-assign-option loom-assign-option-active" : "loom-assign-option",
+        onClick: () => onSelect(null)
+      }, t("assignStandalone")),
+      h("button", {
+        type: "button",
+        className: currentBinding === void 0 ? "loom-assign-option loom-assign-option-active" : "loom-assign-option",
+        onClick: () => onSelect(void 0)
+      }, t("assignAuto"))
+    )
   );
 }
 function FolderPickerModal({ initialPath, browse, t, onClose, onPicked }) {
@@ -3481,6 +3984,8 @@ function MigrateModal({ sessionId, sessionTitle, snapshot, bridge, t, onClose, o
       }
       onDone({
         sessionId: value.sessionId,
+        sourceSessionId: sessionId,
+        targetWorkspaceId: targetId,
         targetTitle: plan.title,
         copiedEvents: value.copiedEvents,
         droppedEvents: value.droppedEvents,
@@ -3595,14 +4100,43 @@ function LoomSidebarHost({ bridge, ctx, search }) {
     const manifestRef = React.useRef(void 0);
     const [error, setError] = React.useState("");
     const [notice, setNotice] = React.useState("");
+    const [bindings, setBindings] = React.useState({});
+    const bindingsRef = React.useRef({});
     const [editing, setEditing] = React.useState(null);
     const [deleting, setDeleting] = React.useState(null);
     const [renaming, setRenaming] = React.useState(null);
+    const [assigning, setAssigning] = React.useState(null);
     const [preflighting, setPreflighting] = React.useState(null);
     const [migrating, setMigrating] = React.useState(null);
     const [migrated, setMigrated] = React.useState(null);
     const [picking, setPicking] = React.useState(null);
     const folderResolve = React.useRef(void 0);
+    const refreshBindings = React.useCallback(async () => {
+      try {
+        const value = await bridge2.getBindings();
+        const next = value && typeof value.bindings === "object" && value.bindings !== null ? value.bindings : {};
+        bindingsRef.current = next;
+        setBindings(next);
+      } catch {
+      }
+    }, [bridge2]);
+    const setSessionBinding = React.useCallback(async (sessionId, projectId) => {
+      if (typeof sessionId !== "string" || sessionId.length === 0) return;
+      try {
+        const value = await bridge2.putBinding(sessionId, projectId);
+        if (value && typeof value.bindings === "object" && value.bindings !== null) {
+          bindingsRef.current = value.bindings;
+          setBindings(value.bindings);
+        } else {
+          const next = { ...bindingsRef.current };
+          if (projectId === void 0) delete next[sessionId];
+          else next[sessionId] = { projectId, boundAt: Date.now() };
+          bindingsRef.current = next;
+          setBindings(next);
+        }
+      } catch {
+      }
+    }, [bridge2]);
     const reload = React.useCallback(async () => {
       try {
         const value = await bridge2.getManifest();
@@ -3612,7 +4146,8 @@ function LoomSidebarHost({ bridge, ctx, search }) {
       } catch (cause) {
         setError(cause.message);
       }
-    }, [bridge2]);
+      void refreshBindings();
+    }, [bridge2, refreshBindings]);
     React.useEffect(() => {
       void reload();
     }, [reload]);
@@ -3706,6 +4241,7 @@ function LoomSidebarHost({ bridge, ctx, search }) {
         manifestReady: manifest !== void 0,
         snapshot,
         sessionState,
+        sessionBindings: bindings,
         panelActive,
         bindScrollerRef,
         t,
@@ -3722,11 +4258,27 @@ function LoomSidebarHost({ bridge, ctx, search }) {
           const navigation = ctx2.get("uiWorkspace");
           if (navigation !== void 0) navigation.openSession(sessionId);
         },
-        // `startSession` additionally inherits the current session's workspace
-        // before the recent-workspace fallback, so it is the right verb here too.
-        onStartSession: (workspaceId) => {
+        // Project `+` passes `projectId` (string); workspace `+` passes `null` (standalone).
+        // `connectWorkspace` returns the SessionId so Loom can persist the explicit binding
+        // before opening the session; falls back to `startSession` if unavailable.
+        onStartSession: (workspaceId, projectId) => {
           const navigation = ctx2.get("uiWorkspace");
-          if (navigation !== void 0 && workspaceId !== void 0) navigation.startSession(workspaceId);
+          if (navigation === void 0 || workspaceId === void 0) return;
+          if (projectId !== void 0 && typeof navigation.connectWorkspace === "function") {
+            void (async () => {
+              try {
+                const sessionId = await navigation.connectWorkspace(workspaceId);
+                if (typeof sessionId === "string" && sessionId.length > 0) {
+                  await setSessionBinding(sessionId, projectId);
+                  navigation.openSession(sessionId);
+                }
+              } catch {
+                navigation.startSession(workspaceId);
+              }
+            })();
+            return;
+          }
+          navigation.startSession(workspaceId);
         },
         onNewProject: () => setEditing({}),
         onEditProject: (project) => setEditing(project),
@@ -3742,12 +4294,26 @@ function LoomSidebarHost({ bridge, ctx, search }) {
           else void setChatsFolder(void 0);
         },
         onMigrateSession: (id, title) => setMigrating({ id, title }),
+        onAssignProject: (id, title) => setAssigning({ id, title }),
+        onTogglePin: (sessionId, currentlyPinned) => {
+          const navigation = ctx2.get("uiWorkspace");
+          if (navigation === void 0) return;
+          const fn = currentlyPinned ? navigation.unpinSession : navigation.pinSession;
+          if (typeof fn === "function") void fn(sessionId).catch(() => {
+          });
+        },
         // Session verbs. `rename` is a per-session property, not a list verb, so
         // it resolves the session binding first — the list store has no rename.
         onRenameSession: (sessionId, currentTitle) => setRenaming({ kind: "session", id: sessionId, title: currentTitle }),
         onForkSession: (sessionId) => {
           const navigation = ctx2.get("uiWorkspace");
-          if (navigation !== void 0) navigation.forkSession(sessionId).catch(() => {
+          if (navigation === void 0) return;
+          const parentEntry = bindingsRef.current?.[sessionId];
+          navigation.forkSession(sessionId).then((forkedId) => {
+            if (typeof forkedId === "string" && forkedId.length > 0 && parentEntry !== void 0) {
+              void setSessionBinding(forkedId, parentEntry.projectId);
+            }
+          }).catch(() => {
           });
         },
         onArchiveSession: (sessionId) => {
@@ -3864,10 +4430,22 @@ function LoomSidebarHost({ bridge, ctx, search }) {
             onClick: () => {
               const target = deleting;
               setDeleting(null);
-              void put({ projects: projects.filter((item) => item.id !== target.id) });
+              void put({ projects: projects.filter((item) => item.id !== target.id) }).then(() => refreshBindings());
             }
           }, t("confirmDelete"))
         )
+      }),
+      assigning !== null && h(AssignProjectModal, {
+        sessionTitle: assigning.title,
+        currentBinding: bindings[assigning.id] === void 0 ? void 0 : bindings[assigning.id].projectId,
+        projects,
+        t,
+        onClose: () => setAssigning(null),
+        onSelect: (projectId) => {
+          const target = assigning;
+          setAssigning(null);
+          void setSessionBinding(target.id, projectId);
+        }
       }),
       migrating !== null && h(MigrateModal, {
         sessionId: migrating.id,
@@ -3886,6 +4464,14 @@ function LoomSidebarHost({ bridge, ctx, search }) {
         onDone: (result) => {
           setMigrating(null);
           setMigrated(result);
+          const sourceEntry = bindingsRef.current?.[result.sourceSessionId];
+          if (sourceEntry && typeof sourceEntry.projectId === "string" && typeof result.sessionId === "string") {
+            const boundProject = projects.find((item) => item.id === sourceEntry.projectId);
+            const staysInProject = boundProject?.members?.some((member) => member.workspaceId === result.targetWorkspaceId);
+            if (staysInProject) {
+              void setSessionBinding(result.sessionId, sourceEntry.projectId);
+            }
+          }
         }
       }),
       // The result is a dialog of its own, because the two things it must

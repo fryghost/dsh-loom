@@ -30,9 +30,9 @@ test('Scheme A: top toolbar collapse CSS and slot registration exist', () => {
   assert.match(source, /name:\s*'sidebar\.session\.action',\s*id:\s*'dsh-loom:tools-collapse'/, 'hoc slot registration provides required options.id');
 });
 
-test('Scheme 2B: three-way icon segmented tabs and cross-tab search hint exist', () => {
+test('Scheme 2B: four-way compact segmented tabs and cross-tab search hint exist', () => {
   const tabsRule = ruleFor('.loom-tabs');
-  assert.match(tabsRule, /grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/, 'three equal-width tabs');
+  assert.match(tabsRule, /grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/, 'four equal-width tabs');
   assert.match(styles, /\.loom-tab\s*\{/, 'tab button style is present');
   assert.match(styles, /\.loom-tab-active\s*\{/, 'active tab style is present');
   assert.match(styles, /\.loom-tab-bar\s*\{/, 'per-tab action bar style is present');
@@ -55,7 +55,7 @@ test('DSH 0.3 alignment: L2 group rows and L3 session rows share 32px geometry a
   const groupRule = ruleFor('.loom-group-head');
   const rowRule = ruleFor('.loom-row');
   assert.match(groupRule, /height:\s*32px/, 'L2 group row is 32px tall');
-  assert.match(rowRule, /height:\s*32px/, 'L3 session row is 32px tall');
+  assert.match(rowRule, /min-height:\s*32px/, 'L3 session row has 32px min-height');
   assert.match(groupRule, /--dsh-sidebar-paint-inset/, 'L2 group uses host paint-inset');
   assert.match(rowRule, /--dsh-sidebar-paint-inset/, 'L3 row uses host paint-inset');
   assert.match(groupRule, /background-clip:\s*padding-box/, 'L2 group clips hover background inside paint-inset');

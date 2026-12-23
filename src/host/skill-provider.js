@@ -21,17 +21,17 @@ const { ROLE_READONLY, ROLE_WRITABLE, normalizeComparablePath } = manifestMod;
 
 const PROVIDER_NAME = 'loom-project';
 const PROFILE_SKILL_NAME = 'loom-profile-project';
-const PROFILE_SKILL_DESCRIPTION = 'Deep-profile the active Loom project folders and persist business roles plus artifact placement rules to manifest.json.';
+const PROFILE_SKILL_DESCRIPTION = '深度巡检当前 Loom 项目的各个成员文件夹，生成业务分工说明与产物落盘约定，并经确认后持久化到 manifest.json。';
 const PROFILE_SKILL_BODY = [
-  'Analyze the active Loom project listed in `<loom-project-context>` and propose concise, durable folder profiles stored in `$DSH_HOME/projects/manifest.json`:',
+  '分析 `<loom-project-context>` 中当前激活的 Loom 项目，为各个成员目录生成简洁、可复用的业务画像，并沉淀到 `$DSH_HOME/projects/manifest.json`：',
   '',
-  '1. Inspect each member directory (read top-level structure, key README/package metadata, or representative filenames — for both code repos and non-code doc/data folders).',
-  '2. Draft:',
-  '   - A project-level `note` (<= 240 chars): overall division of labor and where new artifacts (docs, reports, code, exports) should be written by default.',
-  '   - A per-member `note` (<= 120 chars each): what lives in that folder and its concrete role in the project.',
-  '3. Present a compact preview table to the user and ask for confirmation before writing.',
-  '4. Once confirmed, update ONLY the matching project\'s `note` and each member\'s `note` inside `$DSH_HOME/projects/manifest.json` without removing unrelated fields, projects, or roles.',
-  '   Remind the user that future sessions will automatically load these saved profiles with zero rescanning cost.',
+  '1. 巡检每个成员目录（读取顶层目录结构、关键 README / 项目配置元数据，或非代码文档/数据目录的代表性文件名）。',
+  '2. 起草两类中文说明：',
+  '   - 项目级 `note`（不超过 240 字）：说明整体分工，以及新建产物（文档、报告、代码、导出文件等）默认应该落盘到哪个目录。',
+  '   - 成员级 `note`（每个不超过 120 字）：说明该文件夹存放什么内容、在项目中承担什么职责。',
+  '3. 先以紧凑的预览表格向用户展示拟写入的内容，并征求用户确认后再修改文件。',
+  '4. 用户确认后，仅更新 `$DSH_HOME/projects/manifest.json` 中对应项目的 `note` 以及各成员的 `note`，不要改动或删除其他无关字段、项目或权限角色。',
+  '   完成后提醒用户：后续新会话会自动加载这些已保存的目录画像，无需重复扫描。',
 ].join('\n');
 
 const PROFILE_SKILL_LOCATOR = Object.freeze({ kind: 'virtual-loom-profile' });

@@ -324,9 +324,35 @@ function createProjectContextMiddleware(deps) {
         : await resolveSessionCwd(deps.ctx, agent, signal);
       if (typeof cwd !== 'string' || cwd.length === 0) return decision;
 
+      const sessionId = typeof agent?.session?.id === 'string' && agent.session.id.length > 0
+        ? agent.session.id
+        : (typeof agent?.session?.header?.id === 'string' && agent.session.header.id.length > 0
+          ? agent.session.header.id
+          : undefined);
+      const binding = (sessionId !== undefined && typeof deps.getSessionBinding === 'function')
+        ? await deps.getSessionBinding(sessionId)
+        : undefined;
+
+      const registerWritableRoot = typeof deps.registerWritableRoot === 'function'
+        ? deps.registerWritableRoot
+        : undefined;
+
+      // Explicit standalone workspace session (`projectId: null`): skip project
+      // context injection and revoke any prior extra writable root grants.
+      if (binding !== undefined && binding !== null && binding.projectId === null) {
+        reconcileSessionWritableRoots(sessionGrants, agent?.session, registerWritableRoot, new Map());
+        return decision;
+      }
+
       const located = await deps.getProjectsForPath(cwd);
       if (!located || !Array.isArray(located.projects) || located.projects.length === 0) {
         return decision;
+      }
+
+      let matchedProjects = located.projects;
+      if (binding && typeof binding.projectId === 'string') {
+        const bound = located.projects.filter(entry => entry?.project?.id === binding.projectId);
+        if (bound.length > 0) matchedProjects = bound;
       }
 
       const canonicalCwd = await safeRealpath(cwd, realpathImpl);
@@ -340,11 +366,8 @@ function createProjectContextMiddleware(deps) {
 
       // Grant live session write access to all `writable` sibling folders when
       // the host exposes DSH 0.3's `sandboxPolicy.registerWritableRoot`.
-      const registerWritableRoot = typeof deps.registerWritableRoot === 'function'
-        ? deps.registerWritableRoot
-        : undefined;
       const desiredSiblings = sandboxMode === 'workspace-write'
-        ? collectDesiredWritableSiblings(located.projects, cwd, canonicalCwd)
+        ? collectDesiredWritableSiblings(matchedProjects, cwd, canonicalCwd)
         : new Map();
       const grantedSiblings = reconcileSessionWritableRoots(
         sessionGrants,
@@ -354,14 +377,14 @@ function createProjectContextMiddleware(deps) {
       );
       const additionalWritableRoots = [...configuredRoots, ...grantedSiblings];
 
-      const instructionMode = resolveEffectiveInstructionMode(located.projects);
-      const instructions = await gatherRuntimeInstructions(located.projects, instructionMode, deps);
-      const profilesByKey = await gatherFolderProfiles(located.projects, deps);
+      const instructionMode = resolveEffectiveInstructionMode(matchedProjects);
+      const instructions = await gatherRuntimeInstructions(matchedProjects, instructionMode, deps);
+      const profilesByKey = await gatherFolderProfiles(matchedProjects, deps);
 
       const built = buildProjectContext({
         cwd,
         canonicalCwd,
-        projects: located.projects,
+        projects: matchedProjects,
         sandboxMode,
         additionalWritableRoots,
         instructions,

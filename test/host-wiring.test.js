@@ -662,6 +662,45 @@ test('report endpoint rotates loom-client.log once it reaches 1 MB', async t => 
   assert.ok(rotated.length > 1024 * 1024);
 });
 
+test('getBindings and putBinding round-trip and putManifest cascade-prunes deleted project bindings', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'loom-bind-rpc-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const handler = createRpcHandler(fakeContext({}), home);
+
+  await handler('putManifest', {
+    manifest: {
+      schemaVersion: 2,
+      projects: [
+        { id: 'p-del', title: 'ToDelete', members: ['a'] },
+        { id: 'p-keep', title: 'ToKeep', members: ['b'] },
+      ],
+    },
+  });
+
+  await handler('putBinding', { sessionId: 's-del', projectId: 'p-del' });
+  await handler('putBinding', { sessionId: 's-keep', projectId: 'p-keep' });
+  await handler('putBinding', { sessionId: 's-solo', projectId: null });
+
+  const before = await handler('getBindings', {});
+  assert.equal(before.ok, true);
+  assert.equal(before.value.bindings['s-del'].projectId, 'p-del');
+  assert.equal(before.value.bindings['s-keep'].projectId, 'p-keep');
+  assert.equal(before.value.bindings['s-solo'].projectId, null);
+
+  // Deleting p-del from the manifest prunes s-del while preserving s-keep and s-solo.
+  await handler('putManifest', {
+    manifest: {
+      schemaVersion: 2,
+      projects: [{ id: 'p-keep', title: 'ToKeep', members: ['b'] }],
+    },
+  });
+
+  const after = await handler('getBindings', {});
+  assert.equal(after.value.bindings['s-del'], undefined);
+  assert.equal(after.value.bindings['s-keep'].projectId, 'p-keep');
+  assert.equal(after.value.bindings['s-solo'].projectId, null);
+});
+
 /* ------------------------------------------------------------------ *
  * Migration over the bridge
  * ------------------------------------------------------------------ */

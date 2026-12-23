@@ -20,6 +20,12 @@ import { join } from 'node:path';
 import { appendFile, lstat, mkdir, readFile, realpath, rename, stat } from 'node:fs/promises';
 
 import { loadManifest, saveManifest } from './host/manifest-store.js';
+import {
+  defaultBindingsPath,
+  loadBindings,
+  pruneProjectBindings,
+  setBinding,
+} from './host/session-bindings-store.js';
 import { createSkillProvider, listSkillFiles } from './host/skill-provider.js';
 import { registerProjectContextInjector } from './host/context-injector.js';
 import { scanFolderProfile } from './host/folder-scanner.js';
@@ -402,6 +408,9 @@ function createRpcHandler(ctx, dshHome, invalidateSkillCatalog = () => {}) {
         }
 
         case 'putManifest': {
+          const bindingsPath = defaultBindingsPath(dshHome);
+          const before = await readManifestFromDisk();
+          const previousIds = new Set((before?.manifest?.projects ?? []).map(project => project.id));
           const saved = await saveManifest(dshHome, payload?.manifest, {
             expectedRevision: typeof payload?.expectedRevision === 'string' ? payload.expectedRevision : undefined,
           });
@@ -417,7 +426,38 @@ function createRpcHandler(ctx, dshHome, invalidateSkillCatalog = () => {}) {
               },
             };
           }
+          const nextIds = new Set((saved.manifest?.projects ?? []).map(project => project.id));
+          const deletedIds = [...previousIds].filter(id => !nextIds.has(id));
+          if (deletedIds.length > 0) {
+            await pruneProjectBindings(bindingsPath, deletedIds).catch(() => {});
+          }
           return { ok: true, value: { manifest: saved.manifest, path: saved.path, revision: saved.revision } };
+        }
+
+        case 'getBindings': {
+          const loaded = await loadBindings(defaultBindingsPath(dshHome));
+          return { ok: true, value: { bindings: loaded.bindings, path: loaded.path } };
+        }
+
+        case 'putBinding': {
+          const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId.trim() : '';
+          if (sessionId.length === 0) {
+            return {
+              ok: false,
+              error: { code: 'gateway/bad-request', message: 'putBinding requires a non-empty sessionId', details: {} },
+            };
+          }
+          const hasProjectId = payload !== null && typeof payload === 'object'
+            && Object.prototype.hasOwnProperty.call(payload, 'projectId');
+          const projectId = hasProjectId ? payload.projectId : undefined;
+          if (projectId !== undefined && projectId !== null && typeof projectId !== 'string') {
+            return {
+              ok: false,
+              error: { code: 'gateway/bad-request', message: 'putBinding projectId must be string, null, or undefined', details: {} },
+            };
+          }
+          const saved = await setBinding(defaultBindingsPath(dshHome), sessionId, projectId);
+          return { ok: true, value: { bindings: saved.bindings, path: saved.path } };
         }
 
         case 'report': {
@@ -754,8 +794,13 @@ function apply(ctx, config = {}) {
 
   // Register the runtime project context injector (`agent/pre-step`).
   // No-ops safely on hosts that do not expose `ctx.on`.
+  const bindingsPath = defaultBindingsPath(dshHome);
   registerProjectContextInjector(ctx, {
     getProjectsForPath,
+    getSessionBinding: async (sessionId) => {
+      const loaded = await loadBindings(bindingsPath);
+      return loaded.bindings[sessionId];
+    },
     getSandboxInfo: async () => {
       const sandboxPolicy = typeof ctx.get === 'function' ? ctx.get('sandboxPolicy') : undefined;
       const sandboxMode = sandboxPolicy?.defaultMode ?? 'unknown';

@@ -15,7 +15,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { currentSessionId, deriveSections } = require('../src/core/sections.cjs');
+const { currentSessionId, deriveRecentSessions, deriveSections, partitionSessionBuckets } = require('../src/core/sections.cjs');
 
 /**
  * A session row.
@@ -564,4 +564,117 @@ test('missing or empty input degrades to empty sections rather than throwing', (
   };
   assert.deepEqual(deriveSections(), empty);
   assert.deepEqual(deriveSections({ projects: [], snapshot: {}, sessionState: {} }), empty);
+});
+
+test('explicit session binding isolates shared-folder sessions to the bound project only', () => {
+  const { snapshot, sessionState } = stores({
+    workspaces: [
+      { workspaceId: 'ws-a', path: '/a', title: 'Alpha', sessionIds: ['s-aa'] },
+      { workspaceId: 'ws-b', path: '/b', title: 'Beta', sessionIds: ['s-shared-aa', 's-shared-bb', 's-legacy'] },
+      { workspaceId: 'ws-c', path: '/c', title: 'Gamma', sessionIds: [] },
+    ],
+    sessions: {
+      's-aa': at('s-aa', '/a', 'AA', 10),
+      's-shared-aa': at('s-shared-aa', '/b', 'Shared AA', 20),
+      's-shared-bb': at('s-shared-bb', '/b', 'Shared BB', 30),
+      's-legacy': at('s-legacy', '/b', 'Legacy', 5),
+    },
+  });
+  const projects = [
+    { id: 'proj-aa', title: 'AA', members: [{ workspaceId: 'ws-a' }, { workspaceId: 'ws-b' }] },
+    { id: 'proj-bb', title: 'BB', members: [{ workspaceId: 'ws-b' }, { workspaceId: 'ws-c' }] },
+  ];
+  const sessionBindings = {
+    's-shared-aa': { projectId: 'proj-aa', boundAt: 20 },
+    's-shared-bb': { projectId: 'proj-bb', boundAt: 30 },
+  };
+
+  const { projectRows } = deriveSections({ projects, snapshot, sessionState, sessionBindings });
+  const aaIds = projectRows.find(r => r.key === 'proj-aa').sessions.map(s => s.id);
+  const bbIds = projectRows.find(r => r.key === 'proj-bb').sessions.map(s => s.id);
+  assert.deepEqual(aaIds, ['s-shared-aa', 's-aa', 's-legacy']);
+  assert.deepEqual(bbIds, ['s-shared-bb', 's-legacy']);
+});
+
+test('standalone binding (projectId: null) keeps a session in its workspace even when claimed by a project', () => {
+  const { snapshot, sessionState } = stores({
+    workspaces: [{ workspaceId: 'ws-b', path: '/b', title: 'Beta', sessionIds: ['s-standalone', 's-proj'] }],
+    sessions: {
+      's-standalone': at('s-standalone', '/b', 'Solo', 20),
+      's-proj': at('s-proj', '/b', 'In Proj', 10),
+    },
+  });
+  const projects = [{ id: 'proj-aa', title: 'AA', members: [{ workspaceId: 'ws-b' }] }];
+  const sessionBindings = {
+    's-standalone': { projectId: null, boundAt: 20 },
+    's-proj': { projectId: 'proj-aa', boundAt: 10 },
+  };
+
+  const { projectRows, workspaceRows } = deriveSections({ projects, snapshot, sessionState, sessionBindings });
+  assert.deepEqual(projectRows[0].sessions.map(s => s.id), ['s-proj']);
+  assert.deepEqual(workspaceRows[0].sessions.map(s => s.id), ['s-standalone']);
+});
+
+test('pinned sessions sort above newer unpinned sessions', () => {
+  const { snapshot, sessionState } = stores({
+    workspaces: [{ workspaceId: 'ws-a', path: '/a', title: 'Alpha', sessionIds: ['s-old-pin', 's-new'] }],
+    sessions: {
+      's-old-pin': at('s-old-pin', '/a', 'Pinned', 10),
+      's-new': at('s-new', '/a', 'New', 999),
+    },
+  });
+  snapshot.pinnedSessionIds = ['s-old-pin'];
+
+  const { workspaceRows } = deriveSections({ projects: [], snapshot, sessionState });
+  assert.deepEqual(workspaceRows[0].sessions.map(s => s.id), ['s-old-pin', 's-new']);
+});
+
+test('deriveRecentSessions flattens projects, workspaces, and chats newest-first with provenance', () => {
+  const { snapshot, sessionState } = stores({
+    workspaces: [
+      { workspaceId: 'ws-a', path: '/a', title: 'Alpha', sessionIds: ['s-proj'] },
+      { workspaceId: 'ws-w', path: '/w', title: 'Solo', sessionIds: ['s-ws'] },
+    ],
+    sessions: {
+      's-proj': at('s-proj', '/a', 'In Project', 200),
+      's-ws': at('s-ws', '/w', 'In Workspace', 300),
+      's-chat': at('s-chat', '/elsewhere', 'Chat', 100),
+    },
+  });
+  snapshot.pinnedSessionIds = ['s-proj'];
+  const projects = [{ id: 'p1', title: 'Proj', members: [{ workspaceId: 'ws-a' }] }];
+  const derived = deriveSections({ projects, snapshot, sessionState });
+  const recent = deriveRecentSessions({ ...derived, snapshot });
+
+  assert.deepEqual(recent.map(s => s.id), ['s-ws', 's-proj', 's-chat']);
+  assert.equal(recent[0].workspaceTitle, 'Solo');
+  assert.equal(recent[1].projectTitle, 'Proj');
+  assert.equal(recent[1].workspaceTitle, 'Alpha');
+  assert.equal(recent[1].pinned, true);
+  assert.equal(recent[2].projectTitle, undefined);
+});
+
+test('partitionSessionBuckets stays flat for <= 5 non-pinned sessions and buckets larger lists by age', () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = 100 * day;
+  const small = [1, 2, 3, 4, 5].map(n => ({ id: `s${n}`, updatedAt: now - n * day }));
+  const flat = partitionSessionBuckets(small, { now });
+  assert.equal(flat.useBuckets, false);
+  assert.equal(flat.recent.length, 5);
+
+  const large = [
+    { id: 'pinned', updatedAt: now - 60 * day },
+    { id: 'd1', updatedAt: now - 1 * day },
+    { id: 'd2', updatedAt: now - 2 * day },
+    { id: 'd3', updatedAt: now - 3 * day },
+    { id: 'm1', updatedAt: now - 15 * day },
+    { id: 'm2', updatedAt: now - 20 * day },
+    { id: 'old1', updatedAt: now - 45 * day },
+  ];
+  const bucketed = partitionSessionBuckets(large, { now, pinnedIds: new Set(['pinned']) });
+  assert.equal(bucketed.useBuckets, true);
+  assert.deepEqual(bucketed.pinnedAndBlank.map(s => s.id), ['pinned']);
+  assert.deepEqual(bucketed.recent.map(s => s.id), ['d1', 'd2', 'd3']);
+  assert.deepEqual(bucketed.month.map(s => s.id), ['m1', 'm2']);
+  assert.deepEqual(bucketed.older.map(s => s.id), ['old1']);
 });

@@ -175,7 +175,7 @@ function currentSessionId(sessionState) {
  * deletes the New Session row the moment a panel opens, and that row is one the
  * host deliberately keeps.
  */
-function deriveSections({ projects, snapshot, sessionState, panelActive = false } = {}) {
+function deriveSections({ projects, snapshot, sessionState, sessionBindings, panelActive = false } = {}) {
   const byId = (sessionState && sessionState.byId) || {};
   const archived = new Set((snapshot && snapshot.archivedSessionIds) || []);
   const projections = (sessionState && sessionState.projectionsBySession) || {};
@@ -208,8 +208,13 @@ function deriveSections({ projects, snapshot, sessionState, panelActive = false 
     }
   }
 
+  const bindings = (sessionBindings && typeof sessionBindings === 'object') ? sessionBindings : {};
+  const projectIds = new Set((projects || []).map(project => project.id));
+  const pinned = new Set((snapshot && snapshot.pinnedSessionIds) || []);
+
   /**
-   * Resolve ids to visible summaries, newest first.
+   * Resolve ids to visible summaries, newest first (provisional blank at top,
+   * then pinned sessions, then remaining sessions by `updatedAt` desc).
    *
    * Deduped because two members of one project may legitimately list the same
    * session, and a project must show it once.
@@ -218,7 +223,12 @@ function deriveSections({ projects, snapshot, sessionState, panelActive = false 
     const visible = [...new Set(ids)]
       .map(id => byId[id])
       .filter(summary => summary !== undefined && sessionVisible(summary, current, archived, projectionReady(summary.id)))
-      .sort((left, right) => (right.updatedAt || 0) - (left.updatedAt || 0));
+      .sort((left, right) => {
+        const leftPinned = pinned.has(left.id) ? 1 : 0;
+        const rightPinned = pinned.has(right.id) ? 1 : 0;
+        if (leftPinned !== rightPinned) return rightPinned - leftPinned;
+        return (right.updatedAt || 0) - (left.updatedAt || 0);
+      });
     // The provisional New Session row sits at the top of its group, mirroring
     // `pinCurrentBlank` in the shipped browser: it is where the next message
     // goes, not where the newest history is.
@@ -229,31 +239,6 @@ function deriveSections({ projects, snapshot, sessionState, panelActive = false 
 
   /**
    * Sessions that LIVE in a workspace directory, whether or not it registered them.
-   *
-   * `WorkspaceView.sessionIds` is not "every session whose cwd is here". DSH
-   * filters the stored attach list by a live cwd fact
-   * (`workspace/src/entity.ts` `get sessionIds`), so an id appears only if the
-   * session was ATTACHED to that workspace at some point. A session created in
-   * the directory but never attached is absent from the list and still has a
-   * matching cwd.
-   *
-   * That gap is not hypothetical: on this machine `dsh-project` registered 2
-   * sessions while 7 sit in its directory, and the other 5 fell through every
-   * grouping into 聊天 — where they looked like orphans despite plainly living
-   * in a workspace folder. The shipped browser has the same gap and answers it
-   * with an "ungrouped" bucket (`ui-workspace/src/client/tree.ts`,
-   * `groupByWorkspace`); showing them under the folder they live in is the more
-   * useful reading of the same facts.
-   *
-   * Because the getter already filters by that same equality, every id in
-   * `sessionIds` also matches by cwd — this union adds only the missing ones and
-   * cannot double-count.
-   *
-   * The comparison is EXACT, matching DSH's own attach rule
-   * (`header.cwd === this.record.path`). A session in a SUBdirectory therefore
-   * stays unattributed rather than being guessed into a parent: nested
-   * workspaces would make "under" ambiguous, and a wrong attribution is worse
-   * than a missing one.
    */
   const idsByCwd = new Map();
   for (const id of (sessionState && sessionState.ids) || []) {
@@ -270,43 +255,79 @@ function deriveSections({ projects, snapshot, sessionState, panelActive = false 
     ...(idsByCwd.get(workspace.path) || []),
   ];
 
-  const projectRows = (projects || []).map(project => ({
-    key: project.id,
-    project,
-    title: project.title,
-    folders: (project.members || []).length,
-    // Where the row's New chat starts. A declared starting folder only picks a
-    // starting point; membership never privileges one folder during discovery.
-    startWorkspaceId: projectStartWorkspaceId(project),
-    sessions: collect((project.members || [])
+  /**
+   * Effective binding for a session:
+   *   - `null`: explicitly standalone (never claimed by any project)
+   *   - `<projectId>`: exclusively belongs to that project (when it still exists)
+   *   - `undefined`: unbound / legacy (falls back to cwd membership)
+   */
+  const effectiveBindingOf = id => {
+    const entry = bindings[id];
+    if (entry === undefined || entry === null || typeof entry !== 'object') return undefined;
+    if (entry.projectId === null) return null;
+    if (typeof entry.projectId === 'string' && projectIds.has(entry.projectId)) return entry.projectId;
+    return undefined;
+  };
+
+  // Pre-collect sessions explicitly bound to each project (even if their cwd
+  // is shared with another project or temporarily outside member workspaces).
+  const boundIdsByProject = new Map();
+  for (const id of Object.keys(bindings)) {
+    const target = effectiveBindingOf(id);
+    if (typeof target === 'string') {
+      const list = boundIdsByProject.get(target) || [];
+      list.push(id);
+      boundIdsByProject.set(target, list);
+    }
+  }
+
+  const projectRows = (projects || []).map(project => {
+    const memberIds = (project.members || [])
       .flatMap(member => {
         const workspace = workspaceById.get(member.workspaceId);
         return workspace === undefined ? [] : workspaceSessionIds(workspace);
-      })),
-  }));
+      })
+      .filter(id => {
+        const bound = effectiveBindingOf(id);
+        // Bound to another project or explicitly standalone -> exclude here.
+        return bound === undefined || bound === project.id;
+      });
+    const explicitIds = boundIdsByProject.get(project.id) || [];
+    return {
+      key: project.id,
+      project,
+      title: project.title,
+      folders: (project.members || []).length,
+      // Where the row's New chat starts. A declared starting folder only picks a
+      // starting point; membership never privileges one folder during discovery.
+      startWorkspaceId: projectStartWorkspaceId(project),
+      sessions: collect([...explicitIds, ...memberIds]),
+    };
+  });
 
-  // EVERY registered workspace is listed. Filtering out the claimed ones made a
-  // folder look exclusive to its project — the opposite of this data model —
-  // and made a folder appear to vanish the moment it joined one. A claimed
-  // folder instead carries the names of the projects claiming it.
-  //
-  // Its sessions are NOT repeated: they are already listed under each project,
-  // and unique attribution is what keeps a session from appearing twice.
+  // EVERY registered workspace is listed. A claimed folder normally defers its
+  // sessions to its claiming project(s), EXCEPT sessions explicitly bound as
+  // standalone (`projectId: null`), which remain visible right under their
+  // workspace row.
   const workspaceRows = workspaces.map(workspace => {
     const claimedBy = claimsByWorkspaceId.get(workspace.workspaceId) || [];
+    const allIds = workspaceSessionIds(workspace);
+    const ids = claimedBy.length > 0
+      ? allIds.filter(id => effectiveBindingOf(id) === null)
+      : allIds.filter(id => {
+        const bound = effectiveBindingOf(id);
+        return bound === undefined || bound === null;
+      });
     return {
       key: workspace.workspaceId,
       title: workspace.title || workspace.path,
       startWorkspaceId: workspace.workspaceId,
       claimedBy,
-      sessions: claimedBy.length > 0 ? [] : collect(workspaceSessionIds(workspace)),
+      sessions: collect(ids),
     };
   });
 
-  // Whatever no grouping claimed. With residents attributed above, this is
-  // genuinely unattributable: a session whose cwd matches no registered
-  // workspace path — typically because its workspace registration was deleted
-  // (DSH's delete removes the registration and keeps the session log).
+  // Whatever no grouping claimed.
   const attributed = new Set();
   for (const row of projectRows) for (const summary of row.sessions) attributed.add(summary.id);
   for (const row of workspaceRows) for (const summary of row.sessions) attributed.add(summary.id);
@@ -317,4 +338,116 @@ function deriveSections({ projects, snapshot, sessionState, panelActive = false 
   return { projectRows, workspaceRows, chatSessions, current, highlighted };
 }
 
-module.exports = { currentSessionId, deriveSections, sessionVisible };
+/**
+ * Flatten all visible sessions across projects, workspaces, and chats into a
+ * single cross-project "Recent" list, newest first, annotated with provenance
+ * (`projectId`, `projectTitle`, `workspaceTitle`, `pinned`).
+ */
+function deriveRecentSessions({ projectRows = [], workspaceRows = [], chatSessions = [], snapshot } = {}) {
+  const pinned = new Set((snapshot && snapshot.pinnedSessionIds) || []);
+  const workspaces = (snapshot && snapshot.items) || [];
+  const workspaceTitleByPath = new Map();
+  for (const ws of workspaces) {
+    if (typeof ws?.path === 'string' && ws.path.length > 0) {
+      workspaceTitleByPath.set(ws.path, ws.title || ws.path);
+    }
+  }
+
+  const bySessionId = new Map();
+  const upsert = (summary, meta) => {
+    if (!summary || typeof summary.id !== 'string' || bySessionId.has(summary.id)) return;
+    const workspaceTitle = meta.workspaceTitle
+      || (typeof summary.cwd === 'string' ? workspaceTitleByPath.get(summary.cwd) : undefined);
+    bySessionId.set(summary.id, {
+      ...summary,
+      pinned: pinned.has(summary.id),
+      projectId: meta.projectId,
+      projectTitle: meta.projectTitle,
+      workspaceTitle,
+    });
+  };
+
+  for (const row of projectRows) {
+    for (const summary of row.sessions || []) {
+      upsert(summary, { projectId: row.key, projectTitle: row.title });
+    }
+  }
+  for (const row of workspaceRows) {
+    for (const summary of row.sessions || []) {
+      upsert(summary, { workspaceTitle: row.title });
+    }
+  }
+  for (const summary of chatSessions) {
+    upsert(summary, {});
+  }
+
+  return [...bySessionId.values()].sort((left, right) => (right.updatedAt || 0) - (left.updatedAt || 0));
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Partition one group's sessions into zero-maintenance time-phase buckets:
+ *   - `pinnedAndBlank`: provisional blank row + pinned sessions (always visible)
+ *   - `recent`:         <= 7 days (default open)
+ *   - `month`:          8..30 days (default collapsed)
+ *   - `older`:          > 30 days (default collapsed)
+ *
+ * When total non-pinned sessions <= `flatThreshold` (5), `useBuckets` is false
+ * so small groups render cleanly without extra bucket chrome.
+ */
+function partitionSessionBuckets(sessions = [], options = {}) {
+  const pinned = options.pinnedIds instanceof Set
+    ? options.pinnedIds
+    : new Set(options.pinnedIds || []);
+  const now = typeof options.now === 'number' ? options.now : Date.now();
+  const recentCutoff = now - (options.recentDays ?? 7) * DAY_MS;
+  const monthCutoff = now - (options.monthDays ?? 30) * DAY_MS;
+  const flatThreshold = options.flatThreshold ?? 5;
+
+  const pinnedAndBlank = [];
+  const rest = [];
+  for (const summary of sessions) {
+    if (summary.blank === true || pinned.has(summary.id)) {
+      pinnedAndBlank.push(summary);
+    } else {
+      rest.push(summary);
+    }
+  }
+
+  if (rest.length <= flatThreshold) {
+    return {
+      useBuckets: false,
+      pinnedAndBlank,
+      recent: rest,
+      month: [],
+      older: [],
+    };
+  }
+
+  const recent = [];
+  const month = [];
+  const older = [];
+  for (const summary of rest) {
+    const ts = typeof summary.updatedAt === 'number' ? summary.updatedAt : now;
+    if (ts >= recentCutoff) recent.push(summary);
+    else if (ts >= monthCutoff) month.push(summary);
+    else older.push(summary);
+  }
+
+  return {
+    useBuckets: true,
+    pinnedAndBlank,
+    recent,
+    month,
+    older,
+  };
+}
+
+module.exports = {
+  currentSessionId,
+  deriveRecentSessions,
+  deriveSections,
+  partitionSessionBuckets,
+  sessionVisible,
+};
