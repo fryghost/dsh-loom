@@ -117,3 +117,9 @@ test('a non-string input is refused', () => {
   assert.equal(parseSkillMetadata(undefined), undefined);
   assert.equal(parseSkillMetadata(42), undefined);
 });
+
+test('handles UTF-8 BOM produced by Windows PowerShell Set-Content', () => {
+  const parsed = parseSkillMetadata('\uFEFF---\r\nname: bom-skill\r\ndescription: works with BOM\r\n---\r\nBody');
+  assert.equal(parsed?.name, 'bom-skill');
+  assert.equal(parsed?.description, 'works with BOM');
+});

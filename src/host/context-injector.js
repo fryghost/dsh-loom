@@ -21,6 +21,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import projectContext from '../core/project-context.cjs';
 import skillRoots from '../core/skill-roots.cjs';
 import manifestMod from '../core/manifest.cjs';
+import { scanFolderProfile } from './folder-scanner.js';
 
 const {
   CONTEXT_SOURCE_KIND,
@@ -189,6 +190,48 @@ async function gatherRuntimeInstructions(matchedProjects, instructionMode, deps 
 }
 
 /**
+ * Scan lightweight top-level folder profiles for every member of the matched
+ * projects (Option A baseline). Saved `member.note` values override auto
+ * summaries inside `buildProjectContext`.
+ */
+async function gatherFolderProfiles(matchedProjects, deps = {}) {
+  const scanner = deps.scanFolderProfile ?? scanFolderProfile;
+  const profilesByKey = {};
+  const tasks = [];
+  const seen = new Set();
+
+  for (const entry of matchedProjects) {
+    const project = entry?.project;
+    if (!project) continue;
+    const pathsByWorkspaceId = entry.pathsByWorkspaceId ?? {};
+    const canonicalPathsByWorkspaceId = entry.canonicalPathsByWorkspaceId ?? {};
+    for (const member of project.members ?? []) {
+      const folderPath = pathsByWorkspaceId[member.workspaceId];
+      if (typeof folderPath !== 'string' || folderPath.length === 0) continue;
+      const canonicalPath = canonicalPathsByWorkspaceId[member.workspaceId] || folderPath;
+      const key = normalizeComparablePath(canonicalPath) || normalizeComparablePath(folderPath);
+      if (key.length === 0 || seen.has(key)) continue;
+      seen.add(key);
+      tasks.push((async () => {
+        try {
+          const profile = await scanner(folderPath, { note: member.note });
+          if (profile !== undefined) {
+            profilesByKey[key] = profile;
+            const rawKey = normalizeComparablePath(folderPath);
+            if (rawKey.length > 0 && rawKey !== key) profilesByKey[rawKey] = profile;
+          }
+        } catch {
+          // Single-folder scan errors degrade cleanly.
+        }
+      })());
+    }
+  }
+
+  await Promise.all(tasks);
+  return profilesByKey;
+}
+
+/**
  * Create the `agent/pre-step` middleware function.
  *
  * Separated from `ctx.on(...)` so tests can exercise the full middleware
@@ -313,6 +356,7 @@ function createProjectContextMiddleware(deps) {
 
       const instructionMode = resolveEffectiveInstructionMode(located.projects);
       const instructions = await gatherRuntimeInstructions(located.projects, instructionMode, deps);
+      const profilesByKey = await gatherFolderProfiles(located.projects, deps);
 
       const built = buildProjectContext({
         cwd,
@@ -322,6 +366,7 @@ function createProjectContextMiddleware(deps) {
         additionalWritableRoots,
         instructions,
         instructionMode,
+        profilesByKey,
         platform,
       });
       if (built === undefined) return decision;
@@ -361,6 +406,7 @@ export {
   CONTEXT_SOURCE_KIND,
   createContextUserMessage,
   createProjectContextMiddleware,
+  gatherFolderProfiles,
   gatherRuntimeInstructions,
   latestInjectedDigest,
   registerProjectContextInjector,

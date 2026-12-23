@@ -16,6 +16,7 @@
  * silently redefine the user's projects on next start.
  */
 
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
@@ -26,6 +27,11 @@ const { chatsFolderOf, createEmptyManifest, readManifest, normalizeManifest, SCH
 const MANIFEST_DIR = 'projects';
 const MANIFEST_FILE = 'manifest.json';
 const MANIFEST_VERSION = 1;
+
+function computeRevision(rawText) {
+  if (typeof rawText !== 'string' || rawText.length === 0) return '';
+  return createHash('sha256').update(rawText, 'utf8').digest('hex').slice(0, 12);
+}
 
 /**
  * Resolve the manifest path under a DSH home.
@@ -44,7 +50,7 @@ function manifestPath(dshHome) {
  * must not cause the on-disk file to be overwritten with an empty one before
  * the user has had a chance to see the problem.
  *
- * @returns `{ manifest, ok, error? }`.
+ * @returns `{ manifest, ok, path, revision, error? }`.
  */
 async function loadManifest(dshHome, options = {}) {
   const path = manifestPath(dshHome);
@@ -54,16 +60,17 @@ async function loadManifest(dshHome, options = {}) {
     raw = await readFileImpl(path, { encoding: 'utf8' });
   } catch (error) {
     if (error?.code === 'ENOENT') {
-      return { manifest: createEmptyManifest(), ok: true, path };
+      return { manifest: createEmptyManifest(), ok: true, path, revision: '' };
     }
-    return { manifest: createEmptyManifest(), ok: false, path, error: String(error?.message ?? error) };
+    return { manifest: createEmptyManifest(), ok: false, path, revision: '', error: String(error?.message ?? error) };
   }
 
+  const revision = computeRevision(raw);
   let parsed;
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
-    return { manifest: createEmptyManifest(), ok: false, path, error: `invalid JSON: ${String(error?.message ?? error)}` };
+    return { manifest: createEmptyManifest(), ok: false, path, revision, error: `invalid JSON: ${String(error?.message ?? error)}` };
   }
 
   const result = readManifest(parsed, options);
@@ -72,22 +79,45 @@ async function loadManifest(dshHome, options = {}) {
       manifest: createEmptyManifest(),
       ok: false,
       path,
+      revision,
       error: `manifest schemaVersion ${result.foundVersion} is newer than supported ${SCHEMA_VERSION}; refusing to reinterpret it`,
     };
   }
-  return { manifest: result, ok: true, path };
+  return { manifest: result, ok: true, path, revision };
 }
 
 /**
  * Persist a manifest atomically.
  *
+ * When `options.expectedRevision` is provided, verifies the on-disk revision
+ * matches before writing so two open windows cannot silently overwrite each
+ * other's edits.
+ *
  * @param dshHome - absolute `$DSH_HOME`.
  * @param value - the manifest to write; re-normalized first so an invalid
  *   client payload cannot reach disk.
- * @returns `{ ok, path, manifest?, error? }`.
+ * @returns `{ ok, path, manifest?, revision?, code?, error? }`.
  */
 async function saveManifest(dshHome, value, options = {}) {
   const path = manifestPath(dshHome);
+  const expectedRevision = typeof options.expectedRevision === 'string'
+    ? options.expectedRevision
+    : undefined;
+
+  if (expectedRevision !== undefined) {
+    const current = await loadManifest(dshHome, options);
+    if (current.ok && current.revision !== expectedRevision) {
+      return {
+        ok: false,
+        code: 'manifest-conflict',
+        path,
+        revision: current.revision,
+        manifest: current.manifest,
+        error: 'manifest changed on disk; reload before saving',
+      };
+    }
+  }
+
   const normalized = normalizeManifest(value, options);
   const chatsCwd = chatsFolderOf(normalized);
   const payload = {
@@ -102,22 +132,24 @@ async function saveManifest(dshHome, value, options = {}) {
   const mkdirImpl = options.mkdir ?? mkdir;
   const writeFileImpl = options.writeFile ?? writeFile;
   const renameImpl = options.rename ?? rename;
+  const serialized = `${JSON.stringify(payload, null, 2)}\n`;
 
   const temporary = `${path}.${process.pid}.tmp`;
   try {
     await mkdirImpl(dirname(path), { recursive: true });
-    await writeFileImpl(temporary, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8' });
+    await writeFileImpl(temporary, serialized, { encoding: 'utf8' });
     await renameImpl(temporary, path);
   } catch (error) {
     return { ok: false, path, error: String(error?.message ?? error) };
   }
-  return { ok: true, path, manifest: normalized };
+  return { ok: true, path, manifest: normalized, revision: computeRevision(serialized) };
 }
 
 export {
   MANIFEST_DIR,
   MANIFEST_FILE,
   MANIFEST_VERSION,
+  computeRevision,
   loadManifest,
   manifestPath,
   saveManifest,

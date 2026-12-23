@@ -279,3 +279,23 @@ test('both .dsh/skills and .agents/skills are scanned per sibling member', async
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('loom-profile-project virtual skill appears only in Loom project sessions and is user-invocable only', async () => {
+  const provider = createSkillProvider({
+    includeProfileSkill: true,
+    getProjectsForPath: async cwd => (cwd === '/in-project'
+      ? { projects: [{ project: { id: 'p1', title: 'P', members: [{ workspaceId: 'ws-a', role: 'writable' }] }, pathsByWorkspaceId: { 'ws-a': '/in-project' } }] }
+      : { projects: [] }),
+  });
+
+  assert.deepEqual(await provider.list({ cwd: '/outside' }), []);
+
+  const candidates = await provider.list({ cwd: '/in-project' });
+  const profileSkill = candidates.find(c => c.name === 'loom-profile-project');
+  assert.ok(profileSkill, 'virtual profiling skill should be exposed inside a Loom project session');
+  assert.deepEqual(profileSkill.invocation, { modelInvocable: false, userInvocable: true });
+
+  const loaded = await provider.get(profileSkill);
+  assert.equal(loaded.name, 'loom-profile-project');
+  assert.match(loaded.content, /manifest\.json/);
+});

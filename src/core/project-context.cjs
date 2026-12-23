@@ -243,6 +243,10 @@ function buildProjectContext(input = {}) {
   const memberOrder = [];
   const activeMemberPathKeys = new Set();
 
+  const projectBriefs = [];
+  const profilesByKey = input.profilesByKey && typeof input.profilesByKey === 'object'
+    ? input.profilesByKey
+    : {};
   let globalMemberIndex = 0;
   for (const entry of matchedProjects) {
     const project = entry.project;
@@ -251,6 +255,10 @@ function buildProjectContext(input = {}) {
     if (title && !seenTitleKeys.has(title)) {
       seenTitleKeys.add(title);
       projectTitles.push(title);
+    }
+    const projectNote = typeof project.note === 'string' ? project.note.trim() : '';
+    if (projectNote.length > 0 && !projectBriefs.includes(projectNote)) {
+      projectBriefs.push(projectNote);
     }
 
     const paths = entry.pathsByWorkspaceId ?? {};
@@ -268,10 +276,24 @@ function buildProjectContext(input = {}) {
         for (const key of pathKeysOf(rawPath, canonicalPath)) activeMemberPathKeys.add(key);
       }
 
+      const rawKey = normalizeComparablePath(rawPath);
+      const detectedProfile = profilesByKey[dedupeKey] ?? profilesByKey[rawKey];
+      const memberNote = typeof member.note === 'string' ? member.note.trim() : '';
+      const resolvedProfile = detectedProfile
+        ? {
+          kind: detectedProfile.kind || undefined,
+          summary: memberNote.length > 0 ? memberNote : (detectedProfile.summary || ''),
+          source: memberNote.length > 0 ? 'saved' : (detectedProfile.source || 'auto'),
+        }
+        : (memberNote.length > 0 ? { kind: undefined, summary: memberNote, source: 'saved' } : undefined);
+
       const existing = membersByKey.get(dedupeKey);
       if (existing !== undefined) {
         if (role === ROLE_WRITABLE) existing.role = ROLE_WRITABLE;
         if (isCurrent) existing.isCurrent = true;
+        if (resolvedProfile !== undefined && (!existing.profile || (resolvedProfile.source === 'saved' && existing.profile.source !== 'saved'))) {
+          existing.profile = resolvedProfile;
+        }
         continue;
       }
 
@@ -283,6 +305,7 @@ function buildProjectContext(input = {}) {
         role,
         isCurrent,
         memberIndex: globalMemberIndex++,
+        ...resolvedProfile === undefined ? {} : { profile: resolvedProfile },
       };
       membersByKey.set(dedupeKey, record);
       memberOrder.push(record);
@@ -309,16 +332,29 @@ function buildProjectContext(input = {}) {
   } else {
     lines.push(`This session belongs to Loom projects: ${projectTitles.map(t => `"${t}"`).join(', ')}.`);
   }
+  if (projectBriefs.length > 0) {
+    lines.push(`Project brief: ${projectBriefs.join(' | ')}`);
+  }
   lines.push('');
   lines.push('Members (current working directory marked with *):');
   for (const member of memberOrder) {
     const marker = member.isCurrent ? '* ' : '';
-    lines.push(`- ${marker}${member.name} [${member.role}] (${sandboxAccessNote(member.sandboxAccess)}): ${member.path}`);
+    const roleTag = member.profile?.kind ? `${member.role} | ${member.profile.kind}` : member.role;
+    lines.push(`- ${marker}${member.name} [${roleTag}] (${sandboxAccessNote(member.sandboxAccess)}): ${member.path}`);
+    if (member.profile?.summary) {
+      lines.push(`    Purpose: ${member.profile.summary}`);
+    }
   }
   const hasExtraWritableSiblings = memberOrder.some(m => !m.isCurrent && m.sandboxAccess === 'writable');
   lines.push('');
   lines.push('Write boundary:');
   lines.push(`- ${describeSandboxBoundaryLine(sandboxMode, hasExtraWritableSiblings, input.platform)}`);
+  lines.push('');
+  lines.push('Artifact placement rules:');
+  lines.push('1. Edits to existing files always stay in place inside their owning directory.');
+  lines.push('2. Follow the Project brief and each member\'s Purpose when choosing where new files belong.');
+  lines.push('3. For new standalone docs, specs, or reports without an explicit destination: use the unambiguous writable `docs` directory if present; otherwise default to the current working directory (*).');
+  lines.push('4. If multiple writable directories could equally own a new file, inspect their README.md/AGENTS.md first; if still ambiguous, ask the user before creating the file.');
 
   if (siblingInstructions.length > 0) {
     lines.push('');

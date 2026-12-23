@@ -172,7 +172,7 @@ function normalizeMember(raw) {
  * @param selectedWorkspaceIds - the ids the editor has checked, in display order.
  * @returns members, in `selectedWorkspaceIds` order.
  */
-function mergeMembers(previous, selectedWorkspaceIds, rolesByWorkspaceId) {
+function mergeMembers(previous, selectedWorkspaceIds, rolesByWorkspaceId, notesByWorkspaceId) {
   const previousById = new Map();
   for (const member of Array.isArray(previous) ? previous : []) {
     const normalized = normalizeMember(member);
@@ -182,13 +182,21 @@ function mergeMembers(previous, selectedWorkspaceIds, rolesByWorkspaceId) {
   }
 
   const hasRoleOverrides = isPlainObject(rolesByWorkspaceId);
+  const hasNoteOverrides = isPlainObject(notesByWorkspaceId);
   return uniqueStrings(selectedWorkspaceIds).map(workspaceId => {
     const kept = previousById.get(workspaceId);
-    const base = kept === undefined ? { workspaceId, role: ROLE_WRITABLE } : kept;
-    if (!hasRoleOverrides || !Object.prototype.hasOwnProperty.call(rolesByWorkspaceId, workspaceId)) {
-      return base;
+    const next = kept === undefined ? { workspaceId, role: ROLE_WRITABLE } : { ...kept };
+    if (hasRoleOverrides && Object.prototype.hasOwnProperty.call(rolesByWorkspaceId, workspaceId)) {
+      next.role = normalizeRole(rolesByWorkspaceId[workspaceId]);
     }
-    return { ...base, role: normalizeRole(rolesByWorkspaceId[workspaceId]) };
+    if (hasNoteOverrides && Object.prototype.hasOwnProperty.call(notesByWorkspaceId, workspaceId)) {
+      const note = typeof notesByWorkspaceId[workspaceId] === 'string'
+        ? notesByWorkspaceId[workspaceId].trim().slice(0, 200)
+        : '';
+      if (note.length > 0) next.note = note;
+      else delete next.note;
+    }
+    return next;
   });
 }
 
@@ -245,6 +253,7 @@ function normalizeManifest(raw, options = {}) {
       : members[0]?.workspaceId;
 
     const instructionMode = normalizeInstructionMode(rawProject.instructionMode);
+    const note = typeof rawProject.note === 'string' ? rawProject.note.trim().slice(0, 400) : '';
 
     seenProjectIds.add(id);
     projects.push({
@@ -255,6 +264,7 @@ function normalizeManifest(raw, options = {}) {
         : { ...member, missing: true })),
       ...defaultWorkspaceId === undefined ? {} : { defaultWorkspaceId },
       ...instructionMode === undefined ? {} : { instructionMode },
+      ...note.length > 0 ? { note } : {},
       createdAt: typeof rawProject.createdAt === 'string' ? rawProject.createdAt : undefined,
       updatedAt: typeof rawProject.updatedAt === 'string' ? rawProject.updatedAt : undefined,
     });

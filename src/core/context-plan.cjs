@@ -178,6 +178,7 @@ function buildContextPlan(input = {}) {
 
   for (const member of members) {
     const base = paths[member.workspaceId];
+    const profile = input.profilesByWorkspaceId?.[member.workspaceId];
     const folder = {
       workspaceId: member.workspaceId,
       name: typeof names[member.workspaceId] === 'string' && names[member.workspaceId].length > 0
@@ -188,6 +189,7 @@ function buildContextPlan(input = {}) {
       status: statuses[member.workspaceId] ?? (base ? 'ready' : 'unresolved'),
       skillCount: 0,
       instructionCount: 0,
+      ...profile ? { profile } : {},
     };
     folders.push(folder);
     if (typeof base !== 'string' || base.length === 0) {

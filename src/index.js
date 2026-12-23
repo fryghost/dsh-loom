@@ -17,11 +17,12 @@
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { appendFile, lstat, mkdir, readFile, realpath, stat } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, readFile, realpath, rename, stat } from 'node:fs/promises';
 
 import { loadManifest, saveManifest } from './host/manifest-store.js';
 import { createSkillProvider, listSkillFiles } from './host/skill-provider.js';
 import { registerProjectContextInjector } from './host/context-injector.js';
+import { scanFolderProfile } from './host/folder-scanner.js';
 import skillRootsCore from './core/skill-roots.cjs';
 import contextPlanCore from './core/context-plan.cjs';
 import frontmatterCore from './core/frontmatter.cjs';
@@ -37,6 +38,8 @@ const { parseSkillMetadata } = frontmatterCore;
 const { BRIDGE_CHANNEL, BRIDGE_ENDPOINTS, bridgeEndpoint, bridgePath } = bridgeCore;
 const { buildMigrationPlan } = migrationCore;
 const { normalizeComparablePath, projectStartWorkspaceId } = manifestCore;
+
+const CLIENT_LOG_MAX_BYTES = 1024 * 1024;
 
 const name = 'dsh-loom';
 const inject = ['connection'];
@@ -391,6 +394,7 @@ function createRpcHandler(ctx, dshHome, invalidateSkillCatalog = () => {}) {
             value: {
               manifest: loaded.manifest,
               ok: loaded.ok,
+              revision: loaded.revision,
               ...loaded.error === undefined ? {} : { error: loaded.error },
               path: loaded.path,
             },
@@ -398,11 +402,22 @@ function createRpcHandler(ctx, dshHome, invalidateSkillCatalog = () => {}) {
         }
 
         case 'putManifest': {
-          const saved = await saveManifest(dshHome, payload?.manifest);
+          const saved = await saveManifest(dshHome, payload?.manifest, {
+            expectedRevision: typeof payload?.expectedRevision === 'string' ? payload.expectedRevision : undefined,
+          });
           if (!saved.ok) {
-            return { ok: false, error: { code: 'write-failed', message: saved.error, details: {} } };
+            return {
+              ok: false,
+              error: {
+                code: saved.code ?? 'write-failed',
+                message: saved.error,
+                details: saved.code === 'manifest-conflict'
+                  ? { revision: saved.revision, manifest: saved.manifest }
+                  : {},
+              },
+            };
           }
-          return { ok: true, value: { manifest: saved.manifest, path: saved.path } };
+          return { ok: true, value: { manifest: saved.manifest, path: saved.path, revision: saved.revision } };
         }
 
         case 'report': {
@@ -419,6 +434,14 @@ function createRpcHandler(ctx, dshHome, invalidateSkillCatalog = () => {}) {
           };
           const file = join(dshHome, 'loom-client.log');
           await mkdir(dshHome, { recursive: true });
+          try {
+            const info = await stat(file);
+            if (info.size >= CLIENT_LOG_MAX_BYTES) {
+              await rename(file, `${file}.1`);
+            }
+          } catch {
+            // Log does not exist yet (or rotate raced); proceed with append.
+          }
           await appendFile(file, `${JSON.stringify(line)}\n`, 'utf8');
           return { ok: true, value: { path: file } };
         }
@@ -477,12 +500,22 @@ function createRpcHandler(ctx, dshHome, invalidateSkillCatalog = () => {}) {
                 && typeof (canonicalPathsByWorkspaceId[member.workspaceId] ?? pathsByWorkspaceId[member.workspaceId]) === 'string')
               .map(member => canonicalPathsByWorkspaceId[member.workspaceId] ?? pathsByWorkspaceId[member.workspaceId])
             : [];
+          const profileEntries = await Promise.all(project.members.map(async member => {
+            const folderPath = pathsByWorkspaceId[member.workspaceId];
+            const status = statusesByWorkspaceId[member.workspaceId];
+            if (status !== 'ready' || typeof folderPath !== 'string' || folderPath.length === 0) {
+              return member.note ? [member.workspaceId, { kind: 'workspace', summary: member.note, topLevel: [], source: 'saved' }] : undefined;
+            }
+            return [member.workspaceId, await scanFolderProfile(folderPath, { note: member.note })];
+          }));
+          const profilesByWorkspaceId = Object.fromEntries(profileEntries.filter(Boolean));
           const plan = buildContextPlan({
             project,
             pathsByWorkspaceId,
             canonicalPathsByWorkspaceId,
             namesByWorkspaceId,
             statusesByWorkspaceId,
+            profilesByWorkspaceId,
             skillsByRoot,
             rootStates,
             instructions,
@@ -709,6 +742,7 @@ function apply(ctx, config = {}) {
   ctx.inject(['skills'], (scope) => {
     const provider = createSkillProvider({
       getProjectsForPath,
+      includeProfileSkill: true,
       readText: async path => await readFile(path, { encoding: 'utf8' }),
     });
     const dispose = scope.skills.registerProvider(control => {

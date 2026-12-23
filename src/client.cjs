@@ -82,11 +82,13 @@ const dictionaries = {
     preflightFailed: '检查失败，请重新检查。',
     preflightOlderHost: '当前 DSH 正在使用旧版 Loom 服务。加载新版后可以查看会话环境。',
     startFolder: '启动位置',
+    startFolderBadge: '启动目录',
+    readonlyStartWarning: '提示：启动目录被标为项目只读，但 DSH 沙箱默认允许写入会话启动目录；如需严格只读，请将其他可写目录设为启动位置。',
     noStartFolder: '未设置启动文件夹',
     writeScope: '写入范围',
     writeAll: '按默认权限，所有项目文件夹可写',
     writeOneFolder: '按默认文件权限，仅「{name}」可写',
-    writeSelectedFolders: '按默认文件权限，{names}可写',
+    writeSelectedFolders: '按默认文件权限，{names} 可写',
     writeWindowsProcessNote: 'Windows 说明：额外可写目录对文件工具生效；沙箱化终端命令仍限启动目录。',
     writeNone: '按默认权限，所有项目文件夹只读',
     writeUnknown: '未能确认默认写入范围',
@@ -96,6 +98,14 @@ const dictionaries = {
     skillConflictCount: '同名冲突 {count} 个',
     folderDetails: '查看文件夹详情',
     skillDetails: '查看项目技能',
+    preflightTabFolders: '目录拓扑',
+    preflightTabSkills: '技能与冲突',
+    preflightTabRules: '权限与规则',
+    preflightNoSkills: '当前项目文件夹中未发现项目技能。',
+    preflightNoRules: '当前项目文件夹中未发现 AGENTS.md / CLAUDE.md 规则文件。',
+    preflightEditProject: '编辑项目',
+    preflightWriteCounts: '{writable} 可写 · {readonly} 只读',
+    preflightConflictBadge: '{count} 冲突',
     folderSkillCount: '技能 {count} 个',
     folderRuleCount: '规则 {count} 个',
     projectRuleScope: '启动目录的规则由 DSH 原生加载；新会话首轮会自动提供项目拓扑与兄弟目录规则索引，模型按需读取。',
@@ -123,6 +133,11 @@ const dictionaries = {
     deleteProjectTitle: '删除项目',
     deleteProjectConfirm: '确定删除项目「{title}」吗？仅移除项目分组，不会删除本地文件夹或历史会话。',
     confirmDelete: '确认删除',
+    projectNoteLabel: '项目说明与产物落盘约定（可选）',
+    projectNotePlaceholder: '例如：通用设计文档默认写入 shared-docs；源码按对应仓库原地维护',
+    memberNotePlaceholder: '可选：说明用途以覆写自动识别（或运行 /loom-profile-project 自动生成）',
+    profileSaved: '已保存画像',
+    profileAuto: '自动识别',
     missing: '已失联',
     missingHint: '该文件夹当前无法解析；项目仍保留此成员。',
     copyPlan: '复制结果',
@@ -268,6 +283,8 @@ const dictionaries = {
     preflightFailed: 'Could not check the session environment. Please retry.',
     preflightOlderHost: 'DSH is running an older Loom service. Load the updated service to preview the session environment.',
     startFolder: 'Starting folder',
+    startFolderBadge: 'Start',
+    readonlyStartWarning: 'Note: the starting folder is marked read-only, but DSH natively allows writes to the session cwd. Pick a writable folder as the starting folder for strict read-only.',
     noStartFolder: 'No starting folder set',
     writeScope: 'Write scope',
     writeAll: 'Default permissions allow writing to all project folders',
@@ -282,6 +299,14 @@ const dictionaries = {
     skillConflictCount: 'Name conflicts {count}',
     folderDetails: 'View folder details',
     skillDetails: 'View project skills',
+    preflightTabFolders: 'Folders',
+    preflightTabSkills: 'Skills',
+    preflightTabRules: 'Access & rules',
+    preflightNoSkills: 'No project skills found in these folders.',
+    preflightNoRules: 'No AGENTS.md / CLAUDE.md rule files found.',
+    preflightEditProject: 'Edit project',
+    preflightWriteCounts: '{writable} writable · {readonly} read-only',
+    preflightConflictBadge: '{count} conflict',
     folderSkillCount: 'Skills {count}',
     folderRuleCount: 'Rules {count}',
     projectRuleScope: 'Rules in the starting folder are loaded natively by DSH; Loom automatically provides project topology and a sibling rule index at session start for on-demand reading.',
@@ -309,6 +334,11 @@ const dictionaries = {
     deleteProjectTitle: 'Delete project',
     deleteProjectConfirm: 'Delete project “{title}”? Only the project grouping is removed; local folders and session history stay untouched.',
     confirmDelete: 'Delete',
+    projectNoteLabel: 'Project brief & artifact placement (optional)',
+    projectNotePlaceholder: 'e.g. Write standalone docs to shared-docs; keep code edits inside their owning repo',
+    memberNotePlaceholder: 'Optional: override auto profile (or run /loom-profile-project)',
+    profileSaved: 'Saved profile',
+    profileAuto: 'Auto-detected',
     missing: 'unresolved',
     missingHint: 'This folder cannot be resolved right now; the membership is kept.',
     copyPlan: 'Copy results',
@@ -460,41 +490,170 @@ const STYLES = `
 .loom-sidebar,
 .loom-sidebar * { box-sizing: border-box; }
 
-.loom-preflight { display: flex; flex-direction: column; gap: 16px; }
-.loom-preflight-overview {
-  display: grid; grid-template-columns: max-content minmax(0, 1fr);
-  column-gap: 16px; row-gap: 6px; margin: 0; padding: 12px 14px;
-  border: 1px solid var(--dsw-alias-border-l3); border-radius: 10px;
-  font-size: 14px; line-height: 22px;
-}
-.loom-preflight-overview dt { color: var(--dsw-alias-label-secondary); }
-.loom-preflight-overview dd { margin: 0; overflow-wrap: anywhere; }
-.loom-preflight-summary {
-  display: flex; flex-wrap: wrap; column-gap: 14px; row-gap: 4px;
-  font-size: 13px; line-height: 20px;
-}
-.loom-preflight-details { border-top: 1px solid var(--dsw-alias-border-l3); }
-.loom-preflight-details + .loom-preflight-details { margin-top: -8px; }
-.loom-preflight-details > summary {
-  cursor: pointer; font-size: 14px; font-weight: 500; padding: 9px 2px;
-}
-.loom-preflight-details > summary:focus-visible {
-  outline: 2px solid currentColor; outline-offset: 2px; border-radius: 3px;
-}
-.loom-preflight-list { margin: 0; padding: 0; list-style: none; }
-.loom-preflight-item { padding: 9px 2px; }
-.loom-preflight-item + .loom-preflight-item { border-top: 1px solid var(--dsw-alias-border-l3); }
-.loom-preflight-row {
-  display: flex; align-items: baseline; gap: 4px 10px; flex-wrap: wrap;
-  font-size: 13px; line-height: 20px; overflow-wrap: anywhere;
-}
-.loom-preflight-row strong { font-weight: 500; min-width: 0; }
-.loom-preflight-counts { margin-inline-start: auto; }
-.loom-preflight-source {
-  color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 18px;
+.loom-preflight { display: flex; flex-direction: column; gap: 12px; }
+.loom-pf-brief {
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px; line-height: 18px;
   overflow-wrap: anywhere;
 }
-.loom-preflight-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.loom-pf-strip {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+  font-size: 12px; line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+}
+.loom-pf-tabs {
+  display: flex; gap: 4px; padding: 3px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  border-radius: 10px;
+}
+.loom-pf-tab {
+  flex: 1 1 0;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  appearance: none; border: none; background: transparent;
+  border-radius: 7px; padding: 6px 10px;
+  font: inherit; font-size: 12px; line-height: 18px; font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+.loom-pf-tab:hover { color: var(--dsw-alias-label-primary); }
+.loom-pf-tab-active {
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.loom-pf-tab-badge {
+  font-size: 11px; line-height: 16px;
+  padding: 0 6px; border-radius: 999px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-tertiary);
+}
+.loom-pf-tab-badge-warn {
+  color: var(--dsw-alias-state-warn-primary);
+  background: transparent;
+  border: 0.5px solid var(--dsw-alias-state-warn-primary);
+}
+.loom-pf-body {
+  display: flex; flex-direction: column; gap: 8px;
+  max-height: 360px; overflow-y: auto;
+  padding-right: 2px;
+}
+.loom-pf-empty {
+  padding: 20px 12px; text-align: center;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px; line-height: 18px;
+  border: 0.5px dashed var(--dsw-alias-border-l3);
+  border-radius: 10px;
+}
+.loom-preflight-overview {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 14px; row-gap: 10px; margin: 0; padding: 12px 14px;
+  background: var(--dsw-alias-bg-base);
+  border: 0.5px solid var(--dsw-alias-border-l3); border-radius: 10px;
+  font-size: 13px; line-height: 20px;
+}
+.loom-preflight-overview dt {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px; line-height: 20px;
+}
+.loom-preflight-overview dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.loom-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 1px 8px; border-radius: 999px;
+  font-size: 12px; line-height: 18px; font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+  border: 0.5px solid var(--dsw-alias-border-l3);
+}
+.loom-chip-start {
+  font-size: 11px; line-height: 16px;
+  padding: 1px 6px; border-radius: 5px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+  font-weight: 500;
+}
+.loom-chip-ro {
+  font-size: 11px; line-height: 16px;
+  padding: 1px 6px; border-radius: 5px;
+  color: var(--dsw-alias-state-warn-primary);
+  border: 0.5px solid var(--dsw-alias-state-warn-primary);
+}
+.loom-chip-rw {
+  font-size: 11px; line-height: 16px;
+  padding: 1px 6px; border-radius: 5px;
+  color: var(--dsw-alias-label-secondary);
+  border: 0.5px solid var(--dsw-alias-border-l3);
+}
+.loom-preflight-callout {
+  padding: 6px 10px;
+  border-left: 2px solid var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px; line-height: 18px;
+}
+.loom-preflight-callout-warn {
+  border-left-color: var(--dsw-alias-state-warn-primary);
+  color: var(--dsw-alias-state-warn-primary);
+}
+.loom-preflight-list {
+  margin: 0; padding: 0; list-style: none;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.loom-preflight-item {
+  padding: 10px 12px;
+  background: var(--dsw-alias-bg-base);
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: 10px;
+  display: flex; flex-direction: column; gap: 5px;
+}
+.loom-preflight-row {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  font-size: 13px; line-height: 20px; overflow-wrap: anywhere;
+}
+.loom-preflight-row strong { font-weight: 600; min-width: 0; color: var(--dsw-alias-label-primary); }
+.loom-preflight-counts { margin-inline-start: auto; font-size: 11px; }
+.loom-pf-kind {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px; line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.loom-pf-desc {
+  font-size: 12px; line-height: 19px;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+.loom-pf-desc-source {
+  margin-inline-start: 6px;
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.loom-pf-footer {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+}
+.loom-preflight-source {
+  flex: 1 1 auto; min-width: 0;
+  color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.loom-preflight-rules {
+  flex: none; display: inline-flex; flex-wrap: wrap; gap: 4px;
+}
+.loom-rule-chip {
+  display: inline-flex; align-items: center;
+  padding: 0 6px; border-radius: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px; line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.loom-preflight-actions {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end;
+  gap: 8px; padding-top: 4px;
+  border-top: 0.5px solid var(--dsw-alias-border-l3);
+}
+.loom-preflight-actions-lead { margin-inline-end: auto; }
 .loom-muted { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 20px; }
 .loom-warn { color: var(--dsw-alias-state-warn-primary); font-size: 12px; line-height: 20px; }
 
@@ -603,6 +762,57 @@ const STYLES = `
   margin-top: 4px;
   color: var(--dsw-alias-label-tertiary);
   font-size: 12px; line-height: 18px;
+}
+.loom-pick-note-input {
+  margin-top: 4px;
+  width: 100%;
+  box-sizing: border-box;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12px; line-height: 18px;
+  padding: 3px 8px;
+}
+.loom-pick-note-input:focus {
+  outline: none;
+  border-color: var(--dsw-alias-border-l1);
+}
+.loom-profile-line {
+  display: flex; align-items: flex-start; flex-wrap: wrap; gap: 6px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px; line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.loom-profile-kind {
+  flex: none;
+  padding: 0 6px; border-radius: 5px;
+  background: var(--dsw-alias-bg-base);
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  color: var(--dsw-alias-label-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px; line-height: 18px;
+}
+.loom-profile-source {
+  flex: none;
+  padding: 0 6px; border-radius: 5px;
+  font-size: 11px; line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+  border: 0.5px solid var(--dsw-alias-border-l3);
+}
+.loom-profile-source-saved {
+  color: var(--dsw-alias-label-primary);
+  border-color: var(--dsw-alias-border-l2);
+  font-weight: 500;
+}
+.loom-profile-summary {
+  flex: 1 1 180px;
+  min-width: 0;
+  color: var(--dsw-alias-label-primary);
 }
 .loom-pick-path {
   font-size: 12px; line-height: 18px;
@@ -1290,8 +1500,20 @@ function preflightSkillSource(source, foldersById, t) {
   return foldersById.get(source.workspaceId)?.name ?? t('otherSkillSource');
 }
 
-function PreflightPanel({ plan, t, onRefresh, busy, failure }) {
+function relativePathInFolder(fullPath, folderPath) {
+  if (typeof fullPath !== 'string' || fullPath.length === 0) return '';
+  if (typeof folderPath !== 'string' || folderPath.length === 0) return fullPath;
+  const normFull = fullPath.replace(/\\/g, '/');
+  const normFolder = folderPath.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (normFull.toLowerCase().startsWith(`${normFolder.toLowerCase()}/`)) {
+    return normFull.slice(normFolder.length + 1);
+  }
+  return fullPath;
+}
+
+function PreflightPanel({ plan, projectNote, instructionMode, t, onRefresh, onEdit, busy, failure }) {
   const [copied, setCopied] = React.useState(false);
+  const [tab, setTab] = React.useState('folders');
   const copy = React.useCallback(async () => {
     try {
       await navigator.clipboard.writeText(renderPlanText(plan, t));
@@ -1312,63 +1534,165 @@ function PreflightPanel({ plan, t, onRefresh, busy, failure }) {
     );
   }
 
-  const { start, writeScope, metrics } = preflightOverview(plan, t);
+  const { start, writeScope } = preflightOverview(plan, t);
   const foldersById = new Map(plan.folders.map(folder => [folder.workspaceId, folder]));
   const collisionsByName = new Map(plan.collisions.map(collision => [collision.name, collision]));
   const problemCount = plan.folders.filter(folder => folder.status !== 'ready').length;
+  const activeFolder = foldersById.get(plan.activeWorkspaceId);
+  const readonlyStart = activeFolder?.role === 'readonly' && plan.writeBoundary?.mode !== 'read-only';
+
+  const writableCount = plan.folders.filter(folder => folder.status === 'ready' && (
+    plan.writeBoundary?.writable === 'all-members'
+    || plan.writeBoundary?.writableWorkspaceIds?.includes(folder.workspaceId)
+  )).length;
+  const readonlyCount = Math.max(0, plan.folders.filter(folder => folder.status === 'ready').length - writableCount);
+
+  const orderedFolders = [...plan.folders].sort((a, b) => {
+    const rank = folder => {
+      if (folder.workspaceId === plan.activeWorkspaceId) return 0;
+      if (folder.status !== 'ready') return 3;
+      return folder.role === 'readonly' ? 2 : 1;
+    };
+    return rank(a) - rank(b);
+  });
+
+  const tabs = [
+    {
+      id: 'folders',
+      label: t('preflightTabFolders'),
+      badge: String(plan.folders.length),
+      warn: problemCount > 0,
+    },
+    {
+      id: 'skills',
+      label: t('preflightTabSkills'),
+      badge: plan.collisions.length > 0
+        ? interpolate(t('preflightConflictBadge'), { count: plan.collisions.length })
+        : String(plan.skills.length),
+      warn: plan.collisions.length > 0,
+    },
+    {
+      id: 'rules',
+      label: t('preflightTabRules'),
+      badge: String(plan.instructions.length),
+      warn: readonlyStart,
+    },
+  ];
 
   return h('div', { className: 'loom-preflight', 'aria-busy': busy },
-    h('dl', { className: 'loom-preflight-overview' },
-      h('dt', null, t('startFolder')), h('dd', null, start),
-      h('dt', null, t('writeScope')), h('dd', null,
-        writeScope,
-        plan.writeBoundary?.windowsProcessNote && h('div', { className: 'loom-preflight-note' }, t('writeWindowsProcessNote')),
-      )),
-    h('div', { className: 'loom-preflight-summary' },
-      metrics.map(metric => h('span', { key: metric }, metric))),
+    projectNote && h('div', { className: 'loom-pf-brief' }, projectNote),
+    h('div', { className: 'loom-pf-strip' },
+      h('span', null, `${t('startFolder')}:`),
+      h('span', { className: 'loom-chip' }, start),
+      h('span', null, interpolate(t('preflightWriteCounts'), { writable: writableCount, readonly: readonlyCount })),
+    ),
+    readonlyStart && h('div', { className: 'loom-preflight-callout loom-preflight-callout-warn' }, t('readonlyStartWarning')),
     problemCount > 0 && h('div', { className: 'loom-warn' },
       interpolate(t('folderProblems'), { count: problemCount })),
-    plan.skills.length > 0 && h('details', { className: 'loom-preflight-details' },
-      h('summary', null, t('skillDetails')),
-      !plan.skillCatalogConfirmed && h('div', { className: 'loom-muted' }, t('skillCatalogUnconfirmed')),
-      h('ul', { className: 'loom-preflight-list' }, plan.skills.map(skill => {
-        const collision = collisionsByName.get(skill.name);
-        const source = preflightSkillSource(skill, foldersById, t);
-        const sourceLabel = skill.unavailable ? t('skillUnavailable')
-          : plan.skillCatalogConfirmed && collision ? `${t('winner')} ${source}` : source;
-        return h('li', { key: skill.name, className: 'loom-preflight-item' },
-          h('div', { className: 'loom-preflight-row' },
-            h('strong', null, skill.name), h('span', { className: 'loom-muted' }, sourceLabel)),
-          skill.path && h('div', { className: 'loom-preflight-source' }, skill.path),
-          collision?.shadowed.map(alternative => h('div', {
-            key: `${alternative.workspaceId}:${alternative.path}`,
-            className: 'loom-preflight-source',
-          },
-          `${t(plan.skillCatalogConfirmed && !skill.unavailable ? 'shadowed' : 'skillCandidate')} ${preflightSkillSource(alternative, foldersById, t)} · ${alternative.path}`)),
-        );
-      })),
-    ),
-    plan.folders.length > 0 && h('details', { className: 'loom-preflight-details' },
-      h('summary', null, t('folderDetails')),
-      plan.instructions.length > 0 && h('div', { className: 'loom-muted' }, t('projectRuleScope')),
-      h('ul', { className: 'loom-preflight-list' }, plan.folders.map(folder => {
+
+    h('div', { className: 'loom-pf-tabs', role: 'tablist' },
+      tabs.map(item => h('button', {
+        key: item.id,
+        type: 'button',
+        role: 'tab',
+        'aria-selected': tab === item.id,
+        className: tab === item.id ? 'loom-pf-tab loom-pf-tab-active' : 'loom-pf-tab',
+        onClick: () => setTab(item.id),
+      },
+      item.label,
+      h('span', {
+        className: item.warn ? 'loom-pf-tab-badge loom-pf-tab-badge-warn' : 'loom-pf-tab-badge',
+      }, item.badge)))),
+
+    tab === 'folders' && h('div', { className: 'loom-pf-body', role: 'tabpanel' },
+      h('ul', { className: 'loom-preflight-list' }, orderedFolders.map(folder => {
         const files = plan.instructions.filter(file => file.workspaceId === folder.workspaceId);
+        const isActive = folder.workspaceId === plan.activeWorkspaceId;
+        const accessLabel = preflightFolderAccess(folder, plan, t);
+        const isReadonlyAccess = folder.role === 'readonly' || plan.writeBoundary?.writable === 'none';
         return h('li', { key: folder.workspaceId, className: 'loom-preflight-item' },
           h('div', { className: 'loom-preflight-row' },
             h('strong', null, folder.name ?? t('unknownFolder')),
+            isActive && h('span', { className: 'loom-chip-start' }, t('startFolderBadge')),
             folder.status === 'ready'
-              ? h(Tag, { tone: 'neutral' }, preflightFolderAccess(folder, plan, t))
-              : h('span', { className: 'loom-warn' }, preflightFolderAccess(folder, plan, t)),
+              ? h('span', { className: isReadonlyAccess ? 'loom-chip-ro' : 'loom-chip-rw' }, accessLabel)
+              : h('span', { className: 'loom-warn' }, accessLabel),
+            folder.profile?.kind && h('span', { className: 'loom-pf-kind' }, folder.profile.kind),
             folder.status !== 'unresolved' && folder.status !== 'missing' && h('span', {
               className: 'loom-preflight-counts loom-muted',
             }, `${interpolate(t('folderSkillCount'), { count: folder.skillCount })} · ${interpolate(t('folderRuleCount'), { count: folder.instructionCount })}`)),
-          folder.path && h('div', { className: 'loom-preflight-source' }, folder.path),
-          files.length > 0 && h('div', { className: 'loom-preflight-source' },
-            files.map(file => file.path.split(/[\\/]/).pop()).join(' · ')),
+          folder.profile?.summary && h('div', { className: 'loom-pf-desc' },
+            folder.profile.summary,
+            h('span', { className: 'loom-pf-desc-source' },
+              `· ${t(folder.profile.source === 'saved' ? 'profileSaved' : 'profileAuto')}`),
+          ),
+          (folder.path || files.length > 0) && h('div', { className: 'loom-pf-footer' },
+            folder.path && h('div', { className: 'loom-preflight-source', title: folder.path }, folder.path),
+            files.length > 0 && h('div', { className: 'loom-preflight-rules' },
+              files.map(file => h('span', { key: file.path, className: 'loom-rule-chip', title: file.path },
+                file.path.split(/[\\/]/).pop())))),
         );
       })),
     ),
+
+    tab === 'skills' && h('div', { className: 'loom-pf-body', role: 'tabpanel' },
+      !plan.skillCatalogConfirmed && plan.skills.length > 0 && h('div', { className: 'loom-muted' }, t('skillCatalogUnconfirmed')),
+      plan.skills.length === 0
+        ? h('div', { className: 'loom-pf-empty' }, t('preflightNoSkills'))
+        : h('ul', { className: 'loom-preflight-list' }, plan.skills.map(skill => {
+          const collision = collisionsByName.get(skill.name);
+          const sourceFolder = foldersById.get(skill.workspaceId);
+          const source = preflightSkillSource(skill, foldersById, t);
+          const sourceLabel = skill.unavailable ? t('skillUnavailable')
+            : plan.skillCatalogConfirmed && collision ? `${t('winner')} ${source}` : source;
+          const relPath = relativePathInFolder(skill.path, sourceFolder?.path);
+          return h('li', { key: skill.name, className: 'loom-preflight-item' },
+            h('div', { className: 'loom-preflight-row' },
+              h('strong', null, skill.name),
+              h('span', { className: skill.unavailable ? 'loom-chip-ro' : 'loom-chip-start' }, sourceLabel)),
+            skill.path && h('div', { className: 'loom-preflight-source', title: skill.path }, relPath),
+            collision?.shadowed.map(alternative => {
+              const altFolder = foldersById.get(alternative.workspaceId);
+              const altRel = relativePathInFolder(alternative.path, altFolder?.path);
+              return h('div', {
+                key: `${alternative.workspaceId}:${alternative.path}`,
+                className: 'loom-preflight-callout loom-preflight-callout-warn',
+                title: alternative.path,
+              },
+              `${t(plan.skillCatalogConfirmed && !skill.unavailable ? 'shadowed' : 'skillCandidate')} · ${preflightSkillSource(alternative, foldersById, t)} · ${altRel}`);
+            }),
+          );
+        })),
+    ),
+
+    tab === 'rules' && h('div', { className: 'loom-pf-body', role: 'tabpanel' },
+      h('dl', { className: 'loom-preflight-overview' },
+        h('dt', null, t('startFolder')),
+        h('dd', null, start),
+        h('dt', null, t('writeScope')),
+        h('dd', null, writeScope),
+        h('dt', null, t('instructionModeLabel')),
+        h('dd', null, t(instructionMode === 'inline' ? 'instructionModeInline' : 'instructionModeIndex')),
+      ),
+      plan.writeBoundary?.windowsProcessNote && h('div', { className: 'loom-preflight-callout' }, t('writeWindowsProcessNote')),
+      h('div', { className: 'loom-muted' }, t('projectRuleScope')),
+      plan.instructions.length === 0
+        ? h('div', { className: 'loom-pf-empty' }, t('preflightNoRules'))
+        : h('ul', { className: 'loom-preflight-list' }, plan.instructions.map(file => {
+          const owner = foldersById.get(file.workspaceId);
+          const rel = relativePathInFolder(file.path, owner?.path);
+          return h('li', { key: file.path, className: 'loom-preflight-item' },
+            h('div', { className: 'loom-preflight-row' },
+              h('strong', null, file.path.split(/[\\/]/).pop()),
+              h('span', { className: 'loom-chip-rw' }, owner?.name ?? t('unknownFolder'))),
+            h('div', { className: 'loom-preflight-source', title: file.path }, rel),
+          );
+        })),
+    ),
+
     h('div', { className: 'loom-preflight-actions' },
+      onEdit && h('div', { className: 'loom-preflight-actions-lead' },
+        h(Button, { variant: 'outline', size: 'sm', onClick: onEdit }, t('preflightEditProject'))),
       h(Button, { variant: 'ghost', size: 'sm', onClick: copy }, copied ? t('copied') : t('copyPlan')),
       h(Button, { variant: 'outline', size: 'sm', onClick: onRefresh, disabled: busy },
         busy ? t('checkingEnvironment') : t('refresh'))),
@@ -1427,6 +1751,16 @@ function ProjectEditor({ project, workspaces, onSave, onClose, t }) {
   const [instructionMode, setInstructionMode] = React.useState(
     project?.instructionMode === 'inline' ? 'inline' : 'index',
   );
+  const [projectNote, setProjectNote] = React.useState(project?.note ?? '');
+  const [notesById, setNotesById] = React.useState(() => {
+    const map = {};
+    for (const member of project?.members ?? []) {
+      if (typeof member?.workspaceId === 'string' && member.workspaceId.length > 0 && typeof member.note === 'string') {
+        map[member.workspaceId] = member.note;
+      }
+    }
+    return map;
+  });
   const [defaultId, setDefaultId] = React.useState(project?.defaultWorkspaceId ?? '');
   const [error, setError] = React.useState('');
 
@@ -1481,19 +1815,25 @@ function ProjectEditor({ project, workspaces, onSave, onClose, t }) {
     });
   };
 
+  const setMemberNote = (workspaceId, value) => {
+    setNotesById(current => ({ ...current, [workspaceId]: value }));
+  };
+
   const save = () => {
     const trimmed = title.trim();
     if (trimmed.length === 0) return setError(t('needName'));
     if (selected.size === 0) return setError(t('needFolder'));
-    // `mergeMembers` preserves each member's note and retains unresolved
-    // (`missing`) members, while applying explicit role toggles from the editor.
-    const members = mergeMembers(project?.members, [...selected], rolesById);
+    // `mergeMembers` retains unresolved (`missing`) members while applying
+    // explicit role and note edits from the dialog.
+    const members = mergeMembers(project?.members, [...selected], rolesById, notesById);
+    const trimmedProjectNote = projectNote.trim().slice(0, 400);
     onSave({
       id: project?.id ?? `loom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
       title: trimmed,
       members,
       defaultWorkspaceId: selected.has(defaultId) ? defaultId : members[0]?.workspaceId,
       ...instructionMode === 'inline' ? { instructionMode: 'inline' } : {},
+      ...trimmedProjectNote.length > 0 ? { note: trimmedProjectNote } : {},
     });
     onClose();
   };
@@ -1525,10 +1865,23 @@ function ProjectEditor({ project, workspaces, onSave, onClose, t }) {
     ),
 
     h('div', { className: 'loom-field' },
+      h('label', { className: 'loom-field-label', htmlFor: 'loom-project-note' }, t('projectNoteLabel')),
+      h(Input, {
+        id: 'loom-project-note',
+        className: 'loom-input',
+        value: projectNote,
+        maxLength: 400,
+        placeholder: t('projectNotePlaceholder'),
+        'aria-label': t('projectNoteLabel'),
+        onChange: event => setProjectNote(event.target.value),
+      }),
+    ),
+
+    h('div', { className: 'loom-field' },
       h('div', { className: 'loom-field-label' }, t('folderPicker')),
       h('div', { className: 'loom-picker' },
         // The whole row is a label, so clicking anywhere toggles membership —
-        // role button and default-start radio stop propagation so they act independently.
+        // role button, note input, and default-start radio stop propagation.
         rows.map(row => {
           const isSelected = selected.has(row.workspaceId);
           const currentRole = rolesById[row.workspaceId] ?? row.role;
@@ -1562,6 +1915,16 @@ function ProjectEditor({ project, workspaces, onSave, onClose, t }) {
                 className: 'loom-pick-path',
                 title: row.missing ? t('missingHint') : row.path,
               }, row.missing ? t('missingHint') : row.path),
+              isSelected && h('input', {
+                type: 'text',
+                className: 'loom-pick-note-input',
+                value: notesById[row.workspaceId] ?? '',
+                maxLength: 200,
+                placeholder: t('memberNotePlaceholder'),
+                'aria-label': `${row.title} note`,
+                onClick: event => { event.preventDefault(); event.stopPropagation(); },
+                onChange: event => setMemberNote(row.workspaceId, event.target.value),
+              }),
             ),
             // The starting folder is a per-project preference, not a rank: it
             // never privileges one folder during discovery. It only appears for a
@@ -1878,7 +2241,7 @@ function LoomGroup({
  * one question about one project. A dialog is the right shape: it reports, then
  * closes, and leaves the browsing column to browsing.
  */
-function PreflightModal({ project, bridge, t, onClose }) {
+function PreflightModal({ project, bridge, t, onClose, onEdit }) {
   const [plan, setPlan] = React.useState(undefined);
   const [busy, setBusy] = React.useState(true);
   const [failure, setFailure] = React.useState(undefined);
@@ -1912,7 +2275,16 @@ function PreflightModal({ project, bridge, t, onClose }) {
     closeLabel: t('close'),
     // The wide card: a preflight lists skill paths and collision sources.
     className: 'loom-editor',
-  }, h(PreflightPanel, { plan, t, busy, failure, onRefresh: () => run(true) }));
+  }, h(PreflightPanel, {
+    plan,
+    projectNote: project.note,
+    instructionMode: project.instructionMode,
+    t,
+    busy,
+    failure,
+    onRefresh: () => run(true),
+    onEdit,
+  }));
 }
 
 /**
@@ -2956,6 +3328,11 @@ function LoomSidebarHost({ bridge, ctx, search }) {
         bridge,
         t,
         onClose: () => setPreflighting(null),
+        onEdit: () => {
+          const target = preflighting;
+          setPreflighting(null);
+          setEditing(target);
+        },
       }),
 
       renaming !== null && h(Modal, {

@@ -618,6 +618,50 @@ test('preflight marks all ready writable members as writable when DSH 0.3 regist
   assert.equal(plan.writeBoundary.writable, 'selected-members');
 });
 
+test('putManifest rejects stale expectedRevision with manifest-conflict without overwriting newer data', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'loom-rev-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const handler = createRpcHandler(fakeContext({}), home);
+
+  const initial = await handler('getManifest', {});
+  assert.equal(initial.value.revision, '');
+
+  const first = await handler('putManifest', {
+    expectedRevision: '',
+    manifest: { schemaVersion: 2, projects: [{ id: 'p1', title: 'First', note: 'brief', members: ['a'] }] },
+  });
+  assert.equal(first.ok, true);
+  assert.ok(first.value.revision.length > 0);
+  assert.equal(first.value.manifest.projects[0].note, 'brief');
+
+  const stale = await handler('putManifest', {
+    expectedRevision: '',
+    manifest: { schemaVersion: 2, projects: [{ id: 'p2', title: 'Stale', members: ['b'] }] },
+  });
+  assert.equal(stale.ok, false);
+  assert.equal(stale.error.code, 'manifest-conflict');
+  assert.equal(stale.error.details.revision, first.value.revision);
+
+  const after = await handler('getManifest', {});
+  assert.deepEqual(after.value.manifest.projects.map(p => p.id), ['p1']);
+});
+
+test('report endpoint rotates loom-client.log once it reaches 1 MB', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'loom-log-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const { writeFile: writeFs, readFile: readFs } = await import('node:fs/promises');
+  await writeFs(join(home, 'loom-client.log'), 'x'.repeat(1024 * 1024 + 16), 'utf8');
+
+  const handler = createRpcHandler(fakeContext({}), home);
+  const res = await handler('report', { event: 'mounted' });
+  assert.equal(res.ok, true);
+
+  const current = await readFs(join(home, 'loom-client.log'), 'utf8');
+  const rotated = await readFs(join(home, 'loom-client.log.1'), 'utf8');
+  assert.match(current, /"event":"mounted"/);
+  assert.ok(rotated.length > 1024 * 1024);
+});
+
 /* ------------------------------------------------------------------ *
  * Migration over the bridge
  * ------------------------------------------------------------------ */

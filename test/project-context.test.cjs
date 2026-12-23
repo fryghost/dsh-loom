@@ -447,8 +447,8 @@ test('agent/pre-step registers writable sibling roots via sandboxPolicy.register
     );
     assert.deepEqual(granted.map(g => g.dir), [beta]);
     const injected = step1.messages[1];
-    assert.match(injected.content[0].text, /- beta \[writable\] \(writable in current sandbox\):/);
-    assert.match(injected.content[0].text, /- gamma \[readonly\] \(read-only reference under current sandbox\):/);
+    assert.match(injected.content[0].text, /- beta \[writable \| [^\]]+\] \(writable in current sandbox\):/);
+    assert.match(injected.content[0].text, /- gamma \[readonly \| [^\]]+\] \(read-only reference under current sandbox\):/);
     assert.match(injected.content[0].text, /On Windows, extra sibling writable grants apply to file tools only/);
 
     // Record injected message in session log.
@@ -481,8 +481,52 @@ test('agent/pre-step registers writable sibling roots via sandboxPolicy.register
     );
     assert.deepEqual(revoked.map(r => r.dir), [beta], 'switching member to readonly must revoke grant');
     assert.equal(step3.messages.length, 2, 'write boundary change must re-inject updated snapshot');
-    assert.match(step3.messages[1].content[0].text, /- beta \[readonly\] \(read-only reference under current sandbox\):/);
+    assert.match(step3.messages[1].content[0].text, /- beta \[readonly \| [^\]]+\] \(read-only reference under current sandbox\):/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('buildProjectContext renders project brief, member kind/purpose profiles, and artifact placement rules', () => {
+  const project = {
+    id: 'p-brief',
+    title: 'dsh插件',
+    note: 'Standalone docs go to shared-docs; keep code inside its repo.',
+    members: [
+      { workspaceId: 'ws-a', role: 'writable', note: 'Main plugin source code' },
+      { workspaceId: 'ws-b', role: 'writable' },
+    ],
+  };
+  const built = buildProjectContext({
+    cwd: '/work/dsh-loom',
+    projects: [{
+      project,
+      pathsByWorkspaceId: { 'ws-a': '/work/dsh-loom', 'ws-b': '/work/shared-docs' },
+      namesByWorkspaceId: { 'ws-a': 'dsh-loom', 'ws-b': 'shared-docs' },
+    }],
+    sandboxMode: 'workspace-write',
+    profilesByKey: {
+      '/work/dsh-loom': { kind: 'code/node', summary: 'auto ignored', source: 'auto' },
+      '/work/shared-docs': { kind: 'docs', summary: 'Design specs and reviews', source: 'auto' },
+    },
+  });
+
+  assert.match(built.text, /Project brief: Standalone docs go to shared-docs; keep code inside its repo\./);
+  assert.match(built.text, /- \* dsh-loom \[writable \| code\/node\]/);
+  assert.match(built.text, /Purpose: Main plugin source code/);
+  assert.match(built.text, /- shared-docs \[writable \| docs\]/);
+  assert.match(built.text, /Purpose: Design specs and reviews/);
+  assert.match(built.text, /Artifact placement rules:/);
+  assert.match(built.text, /1\. Edits to existing files always stay in place inside their owning directory\./);
+
+  const updated = buildProjectContext({
+    cwd: '/work/dsh-loom',
+    projects: [{
+      project: { ...project, note: 'Updated brief for placement.' },
+      pathsByWorkspaceId: { 'ws-a': '/work/dsh-loom', 'ws-b': '/work/shared-docs' },
+      namesByWorkspaceId: { 'ws-a': 'dsh-loom', 'ws-b': 'shared-docs' },
+    }],
+    sandboxMode: 'workspace-write',
+  });
+  assert.notEqual(updated.digest, built.digest, 'changing project.note must refresh digest');
 });

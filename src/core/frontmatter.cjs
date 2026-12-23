@@ -22,18 +22,19 @@ function isPlainObject(value) {
  */
 function splitFrontmatter(raw) {
   if (typeof raw !== 'string') return undefined;
-  const firstLineEnd = raw.indexOf('\n');
+  const text = raw.replace(/^\uFEFF/, '');
+  const firstLineEnd = text.indexOf('\n');
   if (firstLineEnd < 0) return undefined;
-  if (raw.slice(0, firstLineEnd).replace(/\r$/, '') !== '---') return undefined;
+  if (text.slice(0, firstLineEnd).replace(/\r$/, '') !== '---') return undefined;
 
   let lineStart = firstLineEnd + 1;
-  while (lineStart <= raw.length) {
-    const nextNewline = raw.indexOf('\n', lineStart);
-    const lineEnd = nextNewline < 0 ? raw.length : nextNewline;
-    if (raw.slice(lineStart, lineEnd).replace(/\r$/, '') === '---') {
+  while (lineStart <= text.length) {
+    const nextNewline = text.indexOf('\n', lineStart);
+    const lineEnd = nextNewline < 0 ? text.length : nextNewline;
+    if (text.slice(lineStart, lineEnd).replace(/\r$/, '') === '---') {
       return {
-        yaml: raw.slice(firstLineEnd + 1, lineStart),
-        body: raw.slice(nextNewline < 0 ? raw.length : nextNewline + 1),
+        yaml: text.slice(firstLineEnd + 1, lineStart),
+        body: text.slice(nextNewline < 0 ? text.length : nextNewline + 1),
       };
     }
     if (nextNewline < 0) return undefined;

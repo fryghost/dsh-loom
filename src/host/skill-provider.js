@@ -6,24 +6,6 @@
  * folder can never see a sibling's `.dsh/skills`. Loom registers an ADDITIONAL
  * provider (DSH's registry supports many) that answers the same question for
  * every member of the project that contains the cwd.
- *
- * Design choices worth stating:
- *
- *  - Loom never replaces or shadows DSH's own provider. For a session whose cwd
- *    is inside the project, DSH still loads the active folder's skills natively;
- *    Loom contributes the *other* members'. Duplicate names are resolved by
- *    rank, and Loom reports the losers through the context plan rather than
- *    hiding them.
- *
- *  - `list()` is cheap and side-effect free. It only reads the manifest and
- *    scans directories. It never mutates project state.
- *
- *  - `get()` reads the body from the real member path recorded in the locator,
- *    so `resourceBase` points at the folder the skill actually lives in and
- *    relative references inside a skill body keep working.
- *
- *  - A failure to read a single skill file degrades that one candidate; it
- *    never fails the whole catalog.
  */
 
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
@@ -38,17 +20,25 @@ const { parseSkillMetadata } = frontmatter;
 const { ROLE_READONLY, ROLE_WRITABLE, normalizeComparablePath } = manifestMod;
 
 const PROVIDER_NAME = 'loom-project';
+const PROFILE_SKILL_NAME = 'loom-profile-project';
+const PROFILE_SKILL_DESCRIPTION = 'Deep-profile the active Loom project folders and persist business roles plus artifact placement rules to manifest.json.';
+const PROFILE_SKILL_BODY = [
+  'Analyze the active Loom project listed in `<loom-project-context>` and propose concise, durable folder profiles stored in `$DSH_HOME/projects/manifest.json`:',
+  '',
+  '1. Inspect each member directory (read top-level structure, key README/package metadata, or representative filenames — for both code repos and non-code doc/data folders).',
+  '2. Draft:',
+  '   - A project-level `note` (<= 240 chars): overall division of labor and where new artifacts (docs, reports, code, exports) should be written by default.',
+  '   - A per-member `note` (<= 120 chars each): what lives in that folder and its concrete role in the project.',
+  '3. Present a compact preview table to the user and ask for confirmation before writing.',
+  '4. Once confirmed, update ONLY the matching project\'s `note` and each member\'s `note` inside `$DSH_HOME/projects/manifest.json` without removing unrelated fields, projects, or roles.',
+  '   Remind the user that future sessions will automatically load these saved profiles with zero rescanning cost.',
+].join('\n');
+
+const PROFILE_SKILL_LOCATOR = Object.freeze({ kind: 'virtual-loom-profile' });
 
 /** Directory entries that identify a project root, matching DSH's default. */
 const PROJECT_ROOT_MARKERS = ['.git'];
 
-/**
- * Find the project root containing `cwd`, mirroring DSH's own walk.
- *
- * Kept behaviourally identical to `findProjectRoot` in
- * packages/skill/skill-filesystem/src/index.ts so that Loom and DSH agree about
- * what a folder's project root is.
- */
 async function findProjectRoot(cwd, options = {}) {
   const statImpl = options.stat ?? stat;
   let current = cwd;
@@ -73,14 +63,9 @@ function dirnameOf(path) {
   if (index < 0) return normalized;
   if (index === 0) return normalized.slice(0, 1);
   const parent = normalized.slice(0, index);
-  // Preserve a Windows drive root such as `C:\`.
   return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent;
 }
 
-/**
- * List the skill files directly under one skill root.
- * @returns `Array<{ path, directory }>` for `.md` files and `<dir>/SKILL.md`.
- */
 async function listSkillFiles(rootPath, options = {}) {
   const readdirImpl = options.readdir ?? readdir;
   const statImpl = options.stat ?? stat;
@@ -117,14 +102,6 @@ async function listSkillFiles(rootPath, options = {}) {
   return files;
 }
 
-/**
- * Create the Loom skill provider.
- *
- * @param deps.getProjectsForPath - async (cwd) => projects whose members
- *   contain that folder. Injected so the provider is testable without a
- *   manifest file or a live workspace registry.
- * @param deps.readText - optional text reader override (tests).
- */
 function createSkillProvider(deps) {
   const readText = deps.readText ?? (async path => await readFile(path, { encoding: 'utf8' }));
   const realpathImpl = deps.realpath ?? realpath;
@@ -132,21 +109,6 @@ function createSkillProvider(deps) {
   return {
     name: PROVIDER_NAME,
 
-    /**
-     * Discover skills contributed by the sibling member folders.
-     *
-     * Returns an empty array when the cwd belongs to no Loom project, which
-     * keeps Loom completely inert for ordinary single-folder sessions.
-     *
-     * Two invariants keep runtime discovery 100% aligned with preflight and
-     * DSH's native filesystem provider:
-     *   1. Skip any member whose path (or realpath) matches the active `cwd`
-     *      or its `findProjectRoot(cwd)`, so DSH's native provider owns the
-     *      active folder without Loom (rank 150) shadowing native
-     *      `.agents/skills` (rank 200).
-     *   2. Resolve same-name sibling collisions with `resolveSkillCollisions`
-     *      (`writable > readonly`, then declared member order).
-     */
     async list(options = {}) {
       const cwd = options.cwd;
       if (typeof cwd !== 'string' || cwd.length === 0) return [];
@@ -187,8 +149,6 @@ function createSkillProvider(deps) {
         for (const root of roots) {
           const meta = memberMeta.get(root.workspaceId);
           if (meta === undefined) continue;
-          // Skip the active cwd / project root member so DSH's native provider
-          // owns its skills with native rank precedence.
           const baseKey = normalizeComparablePath(meta.base);
           const canonicalKey = normalizeComparablePath(meta.canonicalBase);
           if ((baseKey.length > 0 && activeKeys.has(baseKey))
@@ -200,8 +160,6 @@ function createSkillProvider(deps) {
             const raw = await safeRead(readText, file.path);
             if (raw === undefined) continue;
             const parsed = parseSkillMetadata(raw);
-            // Unparseable files are skipped here and reported by the context
-            // plan; this provider must never advertise a skill DSH would reject.
             if (parsed === undefined) continue;
 
             rawCandidates.push({
@@ -219,7 +177,7 @@ function createSkillProvider(deps) {
       }
 
       const { winners } = resolveSkillCollisions(rawCandidates);
-      return winners.map(winner => ({
+      const candidates = winners.map(winner => ({
         name: winner.name,
         description: winner.description,
         invocation: winner.invocation,
@@ -231,11 +189,35 @@ function createSkillProvider(deps) {
         resourceBase: { kind: 'directory', path: winner.directory },
         locator: { path: winner.path, directory: winner.directory },
       }));
+
+      // Expose the built-in profiling skill only inside Loom project sessions,
+      // and only for explicit user invocation so the model never auto-triggers it.
+      if (deps.includeProfileSkill === true && !candidates.some(item => item.name === PROFILE_SKILL_NAME)) {
+        candidates.push({
+          name: PROFILE_SKILL_NAME,
+          description: PROFILE_SKILL_DESCRIPTION,
+          invocation: { modelInvocable: false, userInvocable: true },
+          source: 'project-loom',
+          provider: PROVIDER_NAME,
+          rank: LOOM_SKILL_RANK,
+          locator: PROFILE_SKILL_LOCATOR,
+        });
+      }
+      return candidates;
     },
 
-    /** Load one skill body from its real member-folder path. */
     async get(candidate) {
       const locator = candidate?.locator;
+      if (locator?.kind === 'virtual-loom-profile') {
+        return {
+          name: PROFILE_SKILL_NAME,
+          description: PROFILE_SKILL_DESCRIPTION,
+          invocation: { modelInvocable: false, userInvocable: true },
+          source: 'project-loom',
+          provider: PROVIDER_NAME,
+          content: PROFILE_SKILL_BODY,
+        };
+      }
       if (locator === undefined || typeof locator.path !== 'string') return undefined;
       const raw = await safeRead(readText, locator.path);
       if (raw === undefined) return undefined;
@@ -275,13 +257,16 @@ async function safeRealpath(path, realpathImpl = realpath) {
   }
 }
 
-/** Strip frontmatter, returning the trimmed body DSH would load. */
 function extractBody(raw) {
   const match = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(raw);
   return (match === null ? raw : raw.slice(match[0].length)).trim();
 }
 
 export {
+  PROFILE_SKILL_BODY,
+  PROFILE_SKILL_DESCRIPTION,
+  PROFILE_SKILL_LOCATOR,
+  PROFILE_SKILL_NAME,
   PROJECT_ROOT_MARKERS,
   PROVIDER_NAME,
   createSkillProvider,
