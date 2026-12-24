@@ -99,6 +99,7 @@ test('validateScratchRootCandidate blocks invalid, workspace overlap, same/neste
 
   assert.equal(validateScratchRootCandidate({ candidatePath: '', currentRootPath: current }).code, 'invalid-path');
   assert.equal(validateScratchRootCandidate({ candidatePath: 'relative/path', currentRootPath: current }).code, 'invalid-path');
+  assert.equal(validateScratchRootCandidate({ candidatePath: 'D:relative', currentRootPath: current }).code, 'invalid-path');
   assert.equal(validateScratchRootCandidate({ candidatePath: 'D:/x/../y', currentRootPath: current }).code, 'invalid-path');
 
   // Workspace overlap (equal, inside, contains) is always hard-blocked without suggestedSubfolder.
@@ -134,6 +135,28 @@ test('validateScratchRootCandidate blocks invalid, workspace overlap, same/neste
     currentRootPath: current,
     workspacePaths: workspaces,
     exists: false,
+    isEmpty: true,
+  }), { ok: true });
+
+  // POSIX absolute paths behave identically on every OS runner.
+  const posixCurrent = '/home/me/.dsh/chats/scratch';
+  const posixWorkspaces = ['/work/repo'];
+  assert.deepEqual(validateScratchRootCandidate({
+    candidatePath: '/work/repo/sub',
+    currentRootPath: posixCurrent,
+    workspacePaths: posixWorkspaces,
+    exists: true,
+    isEmpty: false,
+  }), { ok: false, code: 'overlaps-workspace' });
+  assert.equal(validateScratchRootCandidate({
+    candidatePath: '/home/me/.dsh/chats/scratch/sub',
+    currentRootPath: posixCurrent,
+  }).code, 'nested-root');
+  assert.deepEqual(validateScratchRootCandidate({
+    candidatePath: '/data/dsh-chats',
+    currentRootPath: posixCurrent,
+    workspacePaths: posixWorkspaces,
+    exists: true,
     isEmpty: true,
   }), { ok: true });
 });

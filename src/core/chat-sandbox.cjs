@@ -4,7 +4,7 @@
  */
 
 const { randomBytes } = require('node:crypto');
-const { isAbsolute, join } = require('node:path');
+const { join } = require('node:path');
 const { normalizeComparablePath } = require('./manifest.cjs');
 
 const SANDBOX_DIR_PATTERN = /^\d{8}-\d{6}-[a-z0-9]{4,8}$/i;
@@ -49,6 +49,11 @@ function makeSandboxDirName(now = Date.now(), suffix) {
 function hasTraversalSegment(rawPath) {
   if (typeof rawPath !== 'string') return true;
   return rawPath.split(/[\\/]+/).some(segment => segment === '..');
+}
+
+function isAbsolutePath(rawPath) {
+  if (typeof rawPath !== 'string' || rawPath.length === 0) return false;
+  return rawPath.startsWith('/') || /^[A-Za-z]:[\\/]/.test(rawPath) || /^\\\\[^\\]+\\[^\\]+/.test(rawPath);
 }
 
 function isSameOrInsideComparable(child, base) {
@@ -117,7 +122,7 @@ function validateScratchRootCandidate({
 } = {}) {
   if (typeof candidatePath !== 'string') return { ok: false, code: 'invalid-path' };
   const trimmed = candidatePath.trim();
-  if (trimmed.length === 0 || hasTraversalSegment(trimmed) || !isAbsolute(trimmed)) {
+  if (trimmed.length === 0 || hasTraversalSegment(trimmed) || !isAbsolutePath(trimmed)) {
     return { ok: false, code: 'invalid-path' };
   }
   const candidate = normalizeComparablePath(trimmed);
