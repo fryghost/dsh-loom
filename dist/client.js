@@ -215,6 +215,46 @@ var require_manifest = __commonJS({
         projects: (manifest?.projects || []).filter((project) => project.id !== projectId)
       }));
     }
+    function pruneWorkspaceFromManifest2(manifest, workspaceId) {
+      const normalized = normalizeManifest(manifest);
+      if (typeof workspaceId !== "string" || workspaceId.length === 0) {
+        return { manifest: normalized, updatedProjects: [], removedProjects: [] };
+      }
+      const nextProjects = [];
+      const updatedProjects = [];
+      const removedProjects = [];
+      for (const project of normalized.projects) {
+        const hasTarget = project.members.some((member) => member.workspaceId === workspaceId);
+        if (!hasTarget) {
+          nextProjects.push(project);
+          continue;
+        }
+        const remaining = project.members.filter((member) => member.workspaceId !== workspaceId);
+        if (remaining.length === 0) {
+          removedProjects.push(project);
+          continue;
+        }
+        let defaultWorkspaceId = project.defaultWorkspaceId;
+        if (defaultWorkspaceId === workspaceId || !remaining.some((member) => member.workspaceId === defaultWorkspaceId)) {
+          defaultWorkspaceId = (remaining.find((member) => member.role === ROLE_WRITABLE) ?? remaining[0]).workspaceId;
+        }
+        const updated = {
+          ...project,
+          members: remaining,
+          defaultWorkspaceId
+        };
+        nextProjects.push(updated);
+        updatedProjects.push(updated);
+      }
+      return {
+        manifest: normalizeManifest(withChatsCwd(normalized, {
+          schemaVersion: SCHEMA_VERSION,
+          projects: nextProjects
+        })),
+        updatedProjects,
+        removedProjects
+      };
+    }
     function withChatsCwd(previous, next) {
       const chatsCwd = normalizeChatsCwd(previous?.[CHATS_CWD]);
       return chatsCwd === void 0 ? next : { ...next, [CHATS_CWD]: chatsCwd };
@@ -278,6 +318,7 @@ var require_manifest = __commonJS({
       projectInstructionMode,
       projectStartWorkspaceId,
       projectsContaining,
+      pruneWorkspaceFromManifest: pruneWorkspaceFromManifest2,
       readManifest,
       removeProject,
       setChatsFolder,
@@ -856,7 +897,7 @@ var NS = "dsh-loom";
 var { BRIDGE_CHANNEL, bridgeEndpoint } = require_bridge();
 var { deriveRecentSessions, deriveSections, partitionSessionBuckets } = require_sections();
 var { createSearchPanel, PANEL_ID } = require_search_panel();
-var { mergeMembers, normalizeComparablePath: comparablePath } = require_manifest();
+var { mergeMembers, normalizeComparablePath: comparablePath, pruneWorkspaceFromManifest } = require_manifest();
 var dictionaries = {
   zh: {
     projects: "\u9879\u76EE",
@@ -1071,7 +1112,19 @@ var dictionaries = {
     assignProject: "\u5F52\u5C5E\u5230\u9879\u76EE\u2026",
     assignProjectTitle: "\u8BBE\u7F6E\u4F1A\u8BDD\u5F52\u5C5E\u9879\u76EE",
     assignStandalone: "\u72EC\u7ACB\u5DE5\u4F5C\u533A\u4F1A\u8BDD\uFF08\u4E0D\u5F52\u5C5E\u4EFB\u4F55\u9879\u76EE\uFF09",
-    assignAuto: "\u81EA\u52A8\u6309\u76EE\u5F55\u5F52\u5C5E\uFF08\u6E05\u9664\u7ED1\u5B9A\uFF09"
+    assignAuto: "\u81EA\u52A8\u6309\u76EE\u5F55\u5F52\u5C5E\uFF08\u6E05\u9664\u7ED1\u5B9A\uFF09",
+    timeToday: "\u4ECA\u5929",
+    timeWeek: "\u8FD1 7 \u5929",
+    timeOlder: "\u66F4\u65E9",
+    filterAll: "\u5168\u90E8",
+    filterOther: "\u72EC\u7ACB",
+    jumpToProject: "\u8DF3\u8F6C\u5230\u9879\u76EE {title}",
+    newProjectSession: "\u5728 {title} \u4E2D\u65B0\u5EFA\u4F1A\u8BDD",
+    deleteWorkspaceTitle: "\u79FB\u9664\u5DE5\u4F5C\u533A",
+    deleteWorkspaceConfirm: "\u786E\u5B9A\u79FB\u9664\u5DE5\u4F5C\u533A\u300C{title}\u300D\uFF1F",
+    deleteWorkspaceUpdatesProjects: "\u4EE5\u4E0B\u9879\u76EE\u5C06\u81EA\u52A8\u79FB\u51FA\u8BE5\u5DE5\u4F5C\u533A\uFF1A{projects}",
+    deleteWorkspaceDeletesProjects: "\u4EE5\u4E0B\u9879\u76EE\u4EC5\u5305\u542B\u8FD9 1 \u4E2A\u5DE5\u4F5C\u533A\uFF0C\u5C06\u8FDE\u540C\u9879\u76EE\u4E00\u8D77\u5220\u9664\uFF1A{projects}",
+    deleteWorkspaceKeepsFiles: "\u672C\u5730\u78C1\u76D8\u6587\u4EF6\u5939\u548C\u5DF2\u6709\u4F1A\u8BDD\u65E5\u5FD7\u4E0D\u4F1A\u88AB\u5220\u9664\u3002"
   },
   en: {
     projects: "Projects",
@@ -1286,7 +1339,19 @@ var dictionaries = {
     assignProject: "Assign to project\u2026",
     assignProjectTitle: "Assign session to project",
     assignStandalone: "Standalone workspace session (no project)",
-    assignAuto: "Auto by folder (clear binding)"
+    assignAuto: "Auto by folder (clear binding)",
+    timeToday: "Today",
+    timeWeek: "Last 7 days",
+    timeOlder: "Earlier",
+    filterAll: "All",
+    filterOther: "Standalone",
+    jumpToProject: "Open project {title}",
+    newProjectSession: "New session in {title}",
+    deleteWorkspaceTitle: "Remove workspace",
+    deleteWorkspaceConfirm: "Remove workspace \u201C{title}\u201D?",
+    deleteWorkspaceUpdatesProjects: "This folder will be removed from: {projects}",
+    deleteWorkspaceDeletesProjects: "These projects only have this folder and will be deleted too: {projects}",
+    deleteWorkspaceKeepsFiles: "Local folders and existing session logs on disk are not deleted."
   }
 };
 var STYLES = `
@@ -1309,11 +1374,12 @@ var STYLES = `
 
 .loom-preflight { display: flex; flex-direction: column; gap: 12px; }
 .loom-pf-brief {
-  padding: 8px 12px;
-  border-radius: 9px;
-  background: var(--dsw-alias-interactive-bg-hover);
+  padding: 9px 12px;
+  border-radius: 0 9px 9px 0;
+  border-left: 3px solid var(--loom-silk, var(--dsw-alias-state-business-primary));
+  background: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-state-business-primary)) 7%, var(--dsw-alias-bg-base));
   color: var(--dsw-alias-label-secondary);
-  font-size: 12px; line-height: 18px;
+  font-size: 12px; line-height: 19px;
   overflow-wrap: anywhere;
 }
 .loom-pf-strip {
@@ -1386,21 +1452,23 @@ var STYLES = `
 }
 .loom-chip-start {
   font-size: 11px; line-height: 16px;
-  padding: 1px 6px; border-radius: 5px;
-  color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-interactive-bg-hover);
+  padding: 1px 7px; border-radius: 5px;
+  color: var(--loom-silk, var(--dsw-alias-state-business-primary));
+  background: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-state-business-primary)) 12%, transparent);
   font-weight: 500;
 }
 .loom-chip-ro {
   font-size: 11px; line-height: 16px;
-  padding: 1px 6px; border-radius: 5px;
+  padding: 1px 7px; border-radius: 5px;
   color: var(--dsw-alias-state-warn-primary);
-  border: 0.5px solid var(--dsw-alias-state-warn-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 10%, transparent);
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 42%, transparent);
 }
 .loom-chip-rw {
   font-size: 11px; line-height: 16px;
-  padding: 1px 6px; border-radius: 5px;
+  padding: 1px 7px; border-radius: 5px;
   color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-interactive-bg-hover);
   border: 0.5px solid var(--dsw-alias-border-l3);
 }
 .loom-preflight-callout {
@@ -1450,7 +1518,8 @@ var STYLES = `
 }
 .loom-preflight-source {
   flex: 1 1 auto; min-width: 0;
-  color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px;
+  color: var(--dsw-alias-label-tertiary); opacity: 0.82;
+  font-size: 11px; line-height: 16px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
@@ -1493,7 +1562,7 @@ var STYLES = `
   border: 0.5px solid var(--dsw-alias-border-l3);
 }
 .loom-group-glyph-project {
-  color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 82%, var(--dsw-alias-label-secondary));
+  color: var(--loom-silk, color-mix(in srgb, var(--dsw-alias-state-business-primary) 82%, var(--dsw-alias-label-secondary)));
 }
 .loom-bucket-toggle {
   display: flex; align-items: center; gap: 4px;
@@ -2140,11 +2209,35 @@ var STYLES = `
 }
 .loom-claimed {
   flex: 0 1 auto; min-width: 0;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 12px; line-height: 20px;
+  display: inline-flex; align-items: center; gap: 4px;
+  overflow: hidden;
 }
-.loom-group-head:hover .loom-claimed { display: none; }
+.loom-claimed-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  max-width: 96px; height: 20px; padding: 0 6px;
+  border-radius: 999px;
+  border: 0.5px solid color-mix(in srgb, var(--loom-silk, var(--dsw-alias-border-l3)) 32%, transparent);
+  background: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-interactive-bg-hover)) 9%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font: inherit; font-size: 11px; line-height: 16px;
+  cursor: pointer; white-space: nowrap;
+}
+.loom-claimed-pill:hover {
+  color: var(--dsw-alias-label-primary);
+  background: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-interactive-bg-hover)) 18%, transparent);
+  border-color: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-border-l3)) 55%, transparent);
+}
+.loom-claimed-pill-label {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.loom-silk-dot {
+  flex: none; width: 6px; height: 6px; border-radius: 999px;
+  background: var(--loom-silk, var(--dsw-alias-label-tertiary));
+}
+.loom-group-highlight > .loom-group-head {
+  background-color: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-state-business-primary)) 14%, transparent);
+}
+.loom-group-head.loom-menu-open .loom-claimed { display: none; }
 
 /* Leading 16px icon slot on L2 group rows: shows type glyph at rest (layers
    for projects, folder for workspaces) and swaps to the collapse chevron on
@@ -2181,8 +2274,11 @@ var STYLES = `
   bottom: 6px;
   left: calc(var(--dsh-sidebar-row-padding, 12px) + 7.5px);
   width: 1px;
-  background: color-mix(in srgb, var(--dsw-alias-border-l3) 85%, transparent);
+  background: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-border-l3)) 32%, var(--dsw-alias-border-l3));
   pointer-events: none;
+}
+.loom-group-project > .loom-children::before {
+  background: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-border-l3)) 34%, transparent);
 }
 .loom-children .loom-row {
   margin-inline-start: calc(var(--dsh-sidebar-row-padding, 12px) + 12px);
@@ -2206,11 +2302,91 @@ var STYLES = `
   color: color-mix(in srgb, var(--dsw-alias-label-primary) 86%, var(--dsw-alias-label-secondary));
   cursor: pointer; text-align: left; user-select: none;
   font-size: 13.5px; line-height: 20px;
+  transition: opacity 140ms ease, background-color 120ms ease;
 }
 .loom-row:hover,
 .loom-row-current {
   background-color: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
+}
+.loom-row-soft-dim { opacity: 0.56; }
+.loom-row-silk {
+  flex: none; width: 3px; height: 14px; border-radius: 999px;
+  padding: 0; border: none; cursor: pointer;
+  background: var(--loom-silk, color-mix(in srgb, var(--dsw-alias-label-tertiary) 45%, transparent));
+  opacity: 0.78;
+  transition: width 120ms ease, height 120ms ease, opacity 120ms ease;
+}
+.loom-row:hover .loom-row-silk,
+.loom-row-linked .loom-row-silk {
+  width: 3.5px; height: 18px; opacity: 1;
+}
+.loom-origin-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  max-width: 108px; height: 20px; padding: 0 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-label-tertiary)) 12%, transparent);
+  border: 0.5px solid color-mix(in srgb, var(--loom-silk, var(--dsw-alias-border-l3)) 30%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px; line-height: 16px;
+  white-space: nowrap;
+}
+.loom-origin-pill-label {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.loom-silk-filters {
+  display: flex; align-items: center; gap: 5px;
+  padding: 2px var(--dsh-sidebar-row-padding, 12px) 6px;
+  overflow-x: auto; scrollbar-width: none;
+}
+.loom-silk-filters::-webkit-scrollbar { display: none; }
+.loom-silk-pill {
+  flex: none; display: inline-flex; align-items: center; gap: 5px;
+  height: 22px; padding: 0 8px; border-radius: 999px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit; font-size: 11.5px; line-height: 16px;
+  cursor: pointer; white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.loom-silk-pill:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+.loom-silk-pill-active {
+  color: var(--dsw-alias-label-primary); font-weight: 500;
+  background: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-state-business-primary)) 14%, transparent);
+  border-color: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-state-business-primary)) 45%, transparent);
+}
+.loom-silk-pill-echo {
+  color: var(--dsw-alias-label-primary);
+  background: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-state-business-primary)) 12%, transparent);
+  border-color: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-state-business-primary)) 40%, transparent);
+}
+.loom-weft-divider {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px var(--dsh-sidebar-row-padding, 12px) 3px;
+  font-size: 11px; line-height: 16px; font-weight: 500;
+  color: var(--dsw-alias-label-tertiary);
+  user-select: none;
+}
+.loom-weft-divider:first-child { padding-top: 2px; }
+.loom-weft-divider::after {
+  content: ''; flex: 1; height: 0.5px;
+  background: color-mix(in srgb, var(--dsw-alias-border-l3) 65%, transparent);
+}
+.loom-chat-empty {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 18px var(--dsh-sidebar-row-padding, 12px);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12.5px; line-height: 18px;
+}
+.loom-chat-empty-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px; line-height: 16px;
+  color: var(--dsw-alias-label-tertiary); opacity: 0.78;
+  overflow-wrap: anywhere;
 }
 .loom-running-dot {
   flex: none; width: 10px; height: 16px;
@@ -2226,7 +2402,7 @@ var STYLES = `
 }
 
 /* Actions take the timestamp slot on hover/focus so the row never reflows. */
-.loom-actions { display: none; align-items: center; gap: 8px; flex: none; }
+.loom-actions { display: none; align-items: center; gap: 6px; flex: none; }
 .loom-row:hover .loom-actions,
 .loom-row:focus-within .loom-actions,
 .loom-group-head:hover .loom-actions,
@@ -2238,7 +2414,6 @@ var STYLES = `
    collapse or teleport when the pointer leaves the row. */
 .loom-row.loom-menu-open .loom-actions,
 .loom-group-head.loom-menu-open .loom-actions { display: inline-flex; }
-.loom-group-head.loom-menu-open .loom-claimed,
 .loom-row.loom-menu-open .loom-time,
 .loom-group-head.loom-menu-open .loom-time { display: none; }
 .loom-row.loom-menu-open,
@@ -2443,9 +2618,10 @@ function relativePathInFolder(fullPath, folderPath) {
   }
   return fullPath;
 }
-function PreflightPanel({ plan, projectNote, instructionMode, t, onRefresh, onEdit, busy, failure }) {
+function PreflightPanel({ plan, projectNote, accentColor, instructionMode, t, onRefresh, onEdit, busy, failure }) {
   const [copied, setCopied] = React.useState(false);
   const [tab, setTab] = React.useState("folders");
+  const panelStyle = accentColor ? { "--loom-silk": accentColor } : void 0;
   const copy = React.useCallback(async () => {
     try {
       await navigator.clipboard.writeText(renderPlanText(plan, t));
@@ -2457,7 +2633,7 @@ function PreflightPanel({ plan, projectNote, instructionMode, t, onRefresh, onEd
   if (plan === void 0) {
     return h(
       "div",
-      { className: "loom-preflight", "aria-busy": busy },
+      { className: "loom-preflight", style: panelStyle, "aria-busy": busy },
       failure ? h("div", { className: "loom-warn", role: "alert" }, t(failure)) : h("div", { className: "loom-muted", role: "status" }, t("checkingEnvironment")),
       failure && h(
         "div",
@@ -2504,7 +2680,7 @@ function PreflightPanel({ plan, projectNote, instructionMode, t, onRefresh, onEd
   ];
   return h(
     "div",
-    { className: "loom-preflight", "aria-busy": busy },
+    { className: "loom-preflight", style: panelStyle, "aria-busy": busy },
     projectNote && h("div", { className: "loom-pf-brief" }, projectNote),
     h(
       "div",
@@ -3022,12 +3198,58 @@ function readSetStorage(key) {
 function writeSetStorage(key, set) {
   writeStorage(key, JSON.stringify([...set]));
 }
+var PROJECT_SILK_PALETTE = [
+  "#4b74e8",
+  "#2d9b78",
+  "#d9822b",
+  "#8c63d8",
+  "#2b8fa8",
+  "#c9627a"
+];
+function projectSilkColor(projectId) {
+  if (typeof projectId !== "string" || projectId.length === 0) return null;
+  let hash = 0;
+  for (let i = 0; i < projectId.length; i += 1) {
+    hash = (hash << 5) - hash + projectId.charCodeAt(i) | 0;
+  }
+  return PROJECT_SILK_PALETTE[Math.abs(hash) % PROJECT_SILK_PALETTE.length];
+}
+function groupSessionsByWeft(sessions, now = Date.now()) {
+  const startOfToday = new Date(now);
+  startOfToday.setHours(0, 0, 0, 0);
+  const todayMs = startOfToday.getTime();
+  const weekMs = now - 7 * 24 * 60 * 60 * 1e3;
+  const groups = [
+    { key: "today", labelKey: "timeToday", items: [] },
+    { key: "week", labelKey: "timeWeek", items: [] },
+    { key: "older", labelKey: "timeOlder", items: [] }
+  ];
+  for (const item of sessions) {
+    const ts = typeof item.updatedAt === "number" ? item.updatedAt : 0;
+    if (item.pinned === true || item.blank === true || ts >= todayMs) {
+      groups[0].items.push(item);
+    } else if (ts >= weekMs) {
+      groups[1].items.push(item);
+    } else {
+      groups[2].items.push(item);
+    }
+  }
+  return groups.filter((group) => group.items.length > 0);
+}
 function SessionRow({
   summary,
   current,
   pinned = false,
   subtitle,
   tooltipHint,
+  showSilk = false,
+  silkColor = null,
+  onSilkClick,
+  originLabel,
+  linked = false,
+  softDim = false,
+  onMouseEnter,
+  onMouseLeave,
   onClick,
   onRename,
   onFork,
@@ -3057,13 +3279,18 @@ function SessionRow({
       role: "treeitem",
       tabIndex: 0,
       "aria-selected": current === true,
+      style: silkColor ? { "--loom-silk": silkColor } : void 0,
       className: [
         "loom-row",
         current === true ? "loom-row-current" : "",
-        menuOpen ? "loom-menu-open" : ""
+        menuOpen ? "loom-menu-open" : "",
+        linked ? "loom-row-linked" : "",
+        softDim ? "loom-row-soft-dim" : ""
       ].filter((part) => part.length > 0).join(" "),
       title: (subtitle || tooltipHint) && (subtitle || tooltipHint) !== title ? `${title} \u2014 ${subtitle || tooltipHint}` : title,
       onClick,
+      onMouseEnter,
+      onMouseLeave,
       onKeyDown: (event) => {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
@@ -3071,6 +3298,17 @@ function SessionRow({
         }
       }
     },
+    showSilk && h("button", {
+      type: "button",
+      className: "loom-row-silk",
+      tabIndex: -1,
+      "aria-label": originLabel || title,
+      title: originLabel || void 0,
+      onClick: (event) => {
+        event.stopPropagation();
+        if (onSilkClick) onSilkClick();
+      }
+    }),
     summary.running === true && h(
       "span",
       { className: "loom-running-dot" },
@@ -3092,6 +3330,12 @@ function SessionRow({
     settled && h(
       "span",
       { className: "loom-actions" },
+      originLabel && h(
+        "span",
+        { className: "loom-origin-pill", title: tooltipHint || originLabel },
+        silkColor && h("span", { className: "loom-silk-dot", "aria-hidden": "true" }),
+        h("span", { className: "loom-origin-pill-label" }, originLabel)
+      ),
       h(RowMenu, {
         label: t("sessionActions"),
         items,
@@ -3111,6 +3355,8 @@ function SessionRow({
 function LoomGroup({
   row,
   kind = "workspace",
+  silkColor = null,
+  highlighted = false,
   actions,
   menu,
   isCollapsed,
@@ -3130,6 +3376,8 @@ function LoomGroup({
   workspaceTitleByPath,
   currentId,
   claimedBy,
+  claimedProjects,
+  onJumpToProject,
   t
 }) {
   const open = !isCollapsed;
@@ -3167,9 +3415,18 @@ function LoomGroup({
   const showHistory = searched || historyOpen;
   const historyShown = searched || historyShowAll ? historyAll : historyAll.slice(0, HISTORY_PREVIEW);
   const historyHidden = searched || historyShowAll ? 0 : Math.max(0, historyCount - HISTORY_PREVIEW);
+  const groupClasses = [
+    "loom-group",
+    kind === "project" ? "loom-group-project" : "",
+    open && row.sessions.length > 0 ? "loom-group-open" : "",
+    highlighted ? "loom-group-highlight" : ""
+  ].filter(Boolean).join(" ");
   return h(
     "div",
-    { className: open && row.sessions.length > 0 ? "loom-group loom-group-open" : "loom-group" },
+    {
+      className: groupClasses,
+      style: silkColor ? { "--loom-silk": silkColor } : void 0
+    },
     h(
       "div",
       {
@@ -3199,12 +3456,26 @@ function LoomGroup({
       ),
       h("span", { className: "loom-group-name" }, row.title),
       // A folder a project claims STAYS in this section — a folder is never
-      // exclusive to a project — so the row says where else it appears instead
-      // of vanishing, which is what made a claimed folder look unbindable.
+      // exclusive to a project — so clickable silk pills jump directly to the project.
       claimed && h("span", {
         className: "loom-claimed",
         title: `${t("claimedBy")}: ${claimedBy.join(", ")}`
-      }, claimedBy.join(" \xB7 ")),
+      }, Array.isArray(claimedProjects) && claimedProjects.length > 0 ? claimedProjects.slice(0, 2).map((proj) => h(
+        "button",
+        {
+          key: proj.id,
+          type: "button",
+          className: "loom-claimed-pill",
+          style: proj.silkColor ? { "--loom-silk": proj.silkColor } : void 0,
+          title: interpolate(t("jumpToProject"), { title: proj.title }),
+          onClick: (event) => {
+            event.stopPropagation();
+            if (onJumpToProject) onJumpToProject(proj);
+          }
+        },
+        h("span", { className: "loom-silk-dot", "aria-hidden": "true" }),
+        h("span", { className: "loom-claimed-pill-label" }, proj.title)
+      )) : claimedBy.join(" \xB7 ")),
       h(
         "span",
         { className: "loom-actions" },
@@ -3311,6 +3582,7 @@ function PreflightModal({ project, bridge, t, onClose, onEdit }) {
   }, h(PreflightPanel, {
     plan,
     projectNote: project.note,
+    accentColor: projectSilkColor(project.id),
     instructionMode: project.instructionMode,
     t,
     busy,
@@ -3460,7 +3732,11 @@ function LoomSidebar({
   });
   const [collapsed, setCollapsed] = React.useState(() => readSetStorage(STORAGE_KEYS.collapsedGroups));
   const [expanded, setExpanded] = React.useState(() => readSetStorage(STORAGE_KEYS.expandedGroups));
+  const [expandedClaimed, setExpandedClaimed] = React.useState(() => /* @__PURE__ */ new Set());
   const [recentExpanded, setRecentExpanded] = React.useState(false);
+  const [recentFilter, setRecentFilter] = React.useState("all");
+  const [hoveredRecentProject, setHoveredRecentProject] = React.useState(null);
+  const [highlightedProjectKey, setHighlightedProjectKey] = React.useState(null);
   const setActiveTab = React.useCallback((tab) => {
     setActiveTabState(tab);
     writeStorage(STORAGE_KEYS.activeTab, tab);
@@ -3518,8 +3794,73 @@ function LoomSidebar({
   });
   const toggleCollapse = togglePersisted(setCollapsed, STORAGE_KEYS.collapsedGroups);
   const toggleExpand = togglePersisted(setExpanded, STORAGE_KEYS.expandedGroups);
+  const toggleClaimedExpand = (key) => setExpandedClaimed((current) => {
+    const next = new Set(current);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    return next;
+  });
+  const projectByTitle = React.useMemo(() => {
+    const map = /* @__PURE__ */ new Map();
+    for (const row of derived.projectRows) {
+      map.set(row.title, {
+        id: row.project.id,
+        key: row.key,
+        title: row.title,
+        silkColor: projectSilkColor(row.project.id)
+      });
+    }
+    return map;
+  }, [derived.projectRows]);
+  const jumpToProject = React.useCallback((proj) => {
+    if (!proj) return;
+    setCollapsed((current) => {
+      if (!current.has(proj.key)) return current;
+      const next = new Set(current);
+      next.delete(proj.key);
+      writeSetStorage(STORAGE_KEYS.collapsedGroups, next);
+      return next;
+    });
+    setActiveTab("projects");
+    setHighlightedProjectKey(proj.key);
+    setTimeout(() => {
+      setHighlightedProjectKey((cur) => cur === proj.key ? null : cur);
+    }, 1400);
+  }, [setActiveTab]);
+  const recentProjectPills = React.useMemo(() => {
+    const seen = /* @__PURE__ */ new Map();
+    let hasStandalone = false;
+    for (const item of recentSessions) {
+      if (item.projectId && item.projectTitle) {
+        if (!seen.has(item.projectId)) {
+          seen.set(item.projectId, {
+            id: item.projectId,
+            title: item.projectTitle,
+            silkColor: projectSilkColor(item.projectId)
+          });
+        }
+      } else {
+        hasStandalone = true;
+      }
+    }
+    return { projects: [...seen.values()].slice(0, 6), hasStandalone };
+  }, [recentSessions]);
+  const effectiveRecentFilter = React.useMemo(() => {
+    if (recentFilter === "all") return "all";
+    if (recentFilter === "__other__") return recentProjectPills.hasStandalone ? "__other__" : "all";
+    return recentProjectPills.projects.some((p) => p.id === recentFilter) ? recentFilter : "all";
+  }, [recentFilter, recentProjectPills]);
+  const filteredRecentSessions = React.useMemo(() => {
+    if (effectiveRecentFilter === "all") return recentSessions;
+    if (effectiveRecentFilter === "__other__") return recentSessions.filter((s) => !s.projectId);
+    return recentSessions.filter((s) => s.projectId === effectiveRecentFilter);
+  }, [recentSessions, effectiveRecentFilter]);
+  const activeFilterProjectRow = React.useMemo(() => {
+    if (effectiveRecentFilter === "all" || effectiveRecentFilter === "__other__") return null;
+    return derived.projectRows.find((row) => row.project.id === effectiveRecentFilter) ?? null;
+  }, [derived.projectRows, effectiveRecentFilter]);
   const tabs = [
-    { id: "recent", label: t("sectionRecent"), icon: IconListPenOutlineRegular, count: recentSessions.length },
+    { id: "recent", label: t("sectionRecent"), icon: IconListPenOutlineRegular, count: filteredRecentSessions.length },
     { id: "projects", label: t("sectionProjects"), icon: IconLayersOutlineRegular, count: projectRows.length },
     { id: "workspaces", label: t("sectionWorkspaces"), icon: IconFolderCloseRegular, count: workspaceRows.length },
     { id: "chats", label: t("sectionChats"), icon: IconNewChatOutlineRegular, count: chatSessions.length }
@@ -3530,6 +3871,8 @@ function LoomSidebar({
     key: row.key,
     row,
     kind: "project",
+    silkColor: projectSilkColor(row.project.id),
+    highlighted: highlightedProjectKey === row.key,
     isCollapsed: collapsed.has(row.key),
     isExpanded: expanded.has(row.key),
     onToggleCollapse: toggleCollapse,
@@ -3561,42 +3904,58 @@ function LoomSidebar({
       }
     }
   });
-  const renderWorkspaceRow = (row) => h(LoomGroup, {
-    key: row.key,
-    row,
-    kind: "workspace",
-    isCollapsed: collapsed.has(row.key),
-    isExpanded: expanded.has(row.key),
-    onToggleCollapse: toggleCollapse,
-    onToggleExpand: toggleExpand,
-    onOpen: onOpenSession,
-    onNew: (target) => onStartSession(target.startWorkspaceId, null),
-    onRename: onRenameSession,
-    onFork: onForkSession,
-    onArchive: onArchiveSession,
-    onMigrate: onMigrateSession,
-    onTogglePin,
-    onAssignProject,
-    pinnedIds,
-    searched,
-    workspaceTitleByPath,
-    menu: {
-      label: t("workspaceActions"),
-      items: [
-        { id: "rename", label: t("renameWorkspace"), icon: h(IconEditOutlineRegular, null) },
-        { id: "delete", label: t("deleteWorkspace"), icon: h(IconTrashOutlineRegular, null), danger: true }
-      ],
-      onSelect: (id) => {
-        if (id === "rename") onRenameWorkspace(row.key, row.title);
-        if (id === "delete") onDeleteWorkspace(row.key);
-      }
-    },
-    currentId: derived.highlighted,
-    claimedBy: row.claimedBy,
-    t
-  });
+  const renderWorkspaceRow = (row) => {
+    const isClaimedEmpty = Array.isArray(row.claimedBy) && row.claimedBy.length > 0 && row.sessions.length === 0;
+    const claimedProjects = Array.isArray(row.claimedBy) ? row.claimedBy.map((title) => projectByTitle.get(title)).filter(Boolean) : [];
+    return h(LoomGroup, {
+      key: row.key,
+      row,
+      kind: "workspace",
+      isCollapsed: isClaimedEmpty ? !expandedClaimed.has(row.key) : collapsed.has(row.key),
+      isExpanded: expanded.has(row.key),
+      onToggleCollapse: isClaimedEmpty ? toggleClaimedExpand : toggleCollapse,
+      onToggleExpand: toggleExpand,
+      onOpen: onOpenSession,
+      onNew: (target) => onStartSession(target.startWorkspaceId, null),
+      onRename: onRenameSession,
+      onFork: onForkSession,
+      onArchive: onArchiveSession,
+      onMigrate: onMigrateSession,
+      onTogglePin,
+      onAssignProject,
+      pinnedIds,
+      searched,
+      workspaceTitleByPath,
+      menu: {
+        label: t("workspaceActions"),
+        items: [
+          { id: "rename", label: t("renameWorkspace"), icon: h(IconEditOutlineRegular, null) },
+          { id: "delete", label: t("deleteWorkspace"), icon: h(IconTrashOutlineRegular, null), danger: true }
+        ],
+        onSelect: (id) => {
+          if (id === "rename") onRenameWorkspace(row.key, row.title);
+          if (id === "delete") onDeleteWorkspace(row.key);
+        }
+      },
+      currentId: derived.highlighted,
+      claimedBy: row.claimedBy,
+      claimedProjects,
+      onJumpToProject: jumpToProject,
+      t
+    });
+  };
   const tabBarAction = () => {
-    if (activeTab === "recent") return null;
+    if (activeTab === "recent") {
+      if (!activeFilterProjectRow) return null;
+      const label = interpolate(t("newProjectSession"), { title: activeFilterProjectRow.title });
+      return h("button", {
+        type: "button",
+        className: "loom-icon-btn",
+        title: label,
+        "aria-label": label,
+        onClick: () => onStartSession(activeFilterProjectRow.startWorkspaceId, activeFilterProjectRow.project.id)
+      }, h(IconPlusOutlineRegular, { size: 15 }));
+    }
     if (activeTab === "projects") {
       return h("button", {
         type: "button",
@@ -3659,30 +4018,85 @@ function LoomSidebar({
       if (recentSessions.length === 0) {
         return h("div", { className: "loom-empty-section" }, t("recentEmpty"));
       }
-      const RECENT_PREVIEW = 20;
-      const shown = recentExpanded || searched ? recentSessions : recentSessions.slice(0, RECENT_PREVIEW);
-      const hidden = searched ? 0 : Math.max(0, recentSessions.length - RECENT_PREVIEW);
+      const RECENT_PREVIEW = 24;
+      const shown = recentExpanded || searched || effectiveRecentFilter !== "all" ? filteredRecentSessions : filteredRecentSessions.slice(0, RECENT_PREVIEW);
+      const hidden = searched || effectiveRecentFilter !== "all" ? 0 : Math.max(0, filteredRecentSessions.length - RECENT_PREVIEW);
+      const weftGroups = groupSessionsByWeft(shown);
+      const showFilters = recentProjectPills.projects.length > 0;
+      const hoverActive = effectiveRecentFilter === "all" && hoveredRecentProject !== null;
       return h(
         "div",
-        { className: "loom-children-flat" },
-        shown.map((summary) => {
-          const subtitle = summary.projectTitle && summary.workspaceTitle ? `${summary.projectTitle} \xB7 ${summary.workspaceTitle}` : summary.projectTitle || summary.workspaceTitle || t("sectionChats");
-          return h(SessionRow, {
-            key: summary.id,
-            summary,
-            current: summary.id === derived.highlighted,
-            pinned: summary.pinned === true,
-            subtitle,
-            onClick: () => onOpenSession(summary.id),
-            onRename: onRenameSession,
-            onFork: onForkSession,
-            onArchive: onArchiveSession,
-            onMigrate: onMigrateSession,
-            onTogglePin,
-            onAssignProject,
-            t
-          });
-        }),
+        { className: "loom-children-flat", onMouseLeave: () => setHoveredRecentProject(null) },
+        showFilters && h(
+          "div",
+          { className: "loom-silk-filters", role: "toolbar" },
+          h("button", {
+            type: "button",
+            className: effectiveRecentFilter === "all" ? "loom-silk-pill loom-silk-pill-active" : "loom-silk-pill",
+            onClick: () => setRecentFilter("all")
+          }, t("filterAll")),
+          ...recentProjectPills.projects.map((pill) => {
+            const active = effectiveRecentFilter === pill.id;
+            const echo = hoverActive && hoveredRecentProject === pill.id;
+            return h(
+              "button",
+              {
+                key: pill.id,
+                type: "button",
+                style: pill.silkColor ? { "--loom-silk": pill.silkColor } : void 0,
+                className: [
+                  "loom-silk-pill",
+                  active ? "loom-silk-pill-active" : "",
+                  echo ? "loom-silk-pill-echo" : ""
+                ].filter(Boolean).join(" "),
+                onClick: () => setRecentFilter((prev) => prev === pill.id ? "all" : pill.id)
+              },
+              h("span", { className: "loom-silk-dot", "aria-hidden": "true" }),
+              h("span", null, pill.title)
+            );
+          }),
+          recentProjectPills.hasStandalone && h("button", {
+            type: "button",
+            className: effectiveRecentFilter === "__other__" ? "loom-silk-pill loom-silk-pill-active" : "loom-silk-pill",
+            onClick: () => setRecentFilter((prev) => prev === "__other__" ? "all" : "__other__")
+          }, t("filterOther"))
+        ),
+        ...weftGroups.map((group) => h(
+          React.Fragment,
+          { key: group.key },
+          h("div", { className: "loom-weft-divider" }, t(group.labelKey)),
+          ...group.items.map((summary) => {
+            const silkColor = projectSilkColor(summary.projectId);
+            const originLabel = summary.projectTitle || summary.workspaceTitle || t("sectionChats");
+            const tooltipHint = summary.projectTitle && summary.workspaceTitle ? `${summary.projectTitle} \xB7 ${summary.workspaceTitle}` : originLabel;
+            const isLinked = hoverActive && summary.projectId === hoveredRecentProject;
+            const isSoftDim = hoverActive && summary.projectId !== hoveredRecentProject;
+            const filterTarget = summary.projectId || "__other__";
+            return h(SessionRow, {
+              key: summary.id,
+              summary,
+              current: summary.id === derived.highlighted,
+              pinned: summary.pinned === true,
+              tooltipHint,
+              showSilk: true,
+              silkColor,
+              originLabel,
+              linked: isLinked,
+              softDim: isSoftDim,
+              onSilkClick: () => setRecentFilter((prev) => prev === filterTarget ? "all" : filterTarget),
+              onMouseEnter: () => setHoveredRecentProject(summary.projectId || null),
+              onMouseLeave: () => setHoveredRecentProject(null),
+              onClick: () => onOpenSession(summary.id),
+              onRename: onRenameSession,
+              onFork: onForkSession,
+              onArchive: onArchiveSession,
+              onMigrate: onMigrateSession,
+              onTogglePin,
+              onAssignProject,
+              t
+            });
+          })
+        )),
         hidden > 0 && h("button", {
           type: "button",
           className: "loom-more",
@@ -3696,27 +4110,41 @@ function LoomSidebar({
     if (activeTab === "workspaces") {
       return workspaceRows.length === 0 ? h("div", { className: "loom-empty-section" }, t("noWorkspaces")) : workspaceRows.map(renderWorkspaceRow);
     }
-    return chatSessions.length === 0 ? h(
-      "div",
-      { className: "loom-empty-section" },
-      chatsCwd === void 0 ? `${t("noChats")} \xB7 ${t("chatsFolderHint")}` : `${t("noChats")} \xB7 ${t("chatsFolder")}\uFF1A${chatsCwd}`
-    ) : h(
+    if (chatSessions.length === 0) {
+      return h(
+        "div",
+        { className: "loom-chat-empty" },
+        h("div", null, t("noChats")),
+        h(
+          "div",
+          { className: "loom-chat-empty-path" },
+          chatsCwd === void 0 ? t("chatsFolderHint") : `${t("chatsFolder")}\uFF1A${chatsCwd}`
+        )
+      );
+    }
+    const chatWeftGroups = groupSessionsByWeft(chatSessions);
+    return h(
       "div",
       { className: "loom-children-flat" },
-      chatSessions.map((summary) => h(SessionRow, {
-        key: summary.id,
-        summary,
-        current: summary.id === derived.highlighted,
-        pinned: pinnedIds.has(summary.id),
-        onClick: () => onOpenSession(summary.id),
-        onRename: onRenameSession,
-        onFork: onForkSession,
-        onArchive: onArchiveSession,
-        onMigrate: onMigrateSession,
-        onTogglePin,
-        onAssignProject,
-        t
-      }))
+      ...chatWeftGroups.map((group) => h(
+        React.Fragment,
+        { key: group.key },
+        h("div", { className: "loom-weft-divider" }, t(group.labelKey)),
+        ...group.items.map((summary) => h(SessionRow, {
+          key: summary.id,
+          summary,
+          current: summary.id === derived.highlighted,
+          pinned: pinnedIds.has(summary.id),
+          onClick: () => onOpenSession(summary.id),
+          onRename: onRenameSession,
+          onFork: onForkSession,
+          onArchive: onArchiveSession,
+          onMigrate: onMigrateSession,
+          onTogglePin,
+          onAssignProject,
+          t
+        }))
+      ))
     );
   };
   return h(
@@ -4104,6 +4532,7 @@ function LoomSidebarHost({ bridge, ctx, search }) {
     const bindingsRef = React.useRef({});
     const [editing, setEditing] = React.useState(null);
     const [deleting, setDeleting] = React.useState(null);
+    const [deletingWorkspace, setDeletingWorkspace] = React.useState(null);
     const [renaming, setRenaming] = React.useState(null);
     const [assigning, setAssigning] = React.useState(null);
     const [preflighting, setPreflighting] = React.useState(null);
@@ -4334,7 +4763,20 @@ function LoomSidebarHost({ bridge, ctx, search }) {
         },
         onRenameWorkspace: (workspaceId, currentTitle) => setRenaming({ kind: "workspace", id: workspaceId, title: currentTitle }),
         onDeleteWorkspace: (workspaceId) => {
-          void ctx2.workspaces.delete(workspaceId).catch(() => {
+          const currentManifest = manifestRef.current ?? { projects };
+          const impact = pruneWorkspaceFromManifest(currentManifest, workspaceId);
+          if (impact.updatedProjects.length === 0 && impact.removedProjects.length === 0) {
+            void ctx2.workspaces.delete(workspaceId).catch((cause) => {
+              setError(interpolate(t("saveFailed"), { message: cause?.message ?? String(cause) }));
+            });
+            return;
+          }
+          const ws = (snapshot?.items ?? []).find((item) => item.workspaceId === workspaceId);
+          setDeletingWorkspace({
+            workspaceId,
+            title: ws?.title || workspaceId,
+            updatedProjects: impact.updatedProjects,
+            removedProjects: impact.removedProjects
           });
         }
       }),
@@ -4435,6 +4877,59 @@ function LoomSidebarHost({ bridge, ctx, search }) {
           }, t("confirmDelete"))
         )
       }),
+      deletingWorkspace !== null && h(
+        Modal,
+        {
+          open: true,
+          onClose: () => setDeletingWorkspace(null),
+          title: t("deleteWorkspaceTitle"),
+          closeLabel: t("cancel"),
+          description: interpolate(t("deleteWorkspaceConfirm"), { title: deletingWorkspace.title }),
+          footer: h(
+            React.Fragment,
+            null,
+            h(Button, { variant: "outline", onClick: () => setDeletingWorkspace(null) }, t("cancel")),
+            h(Button, {
+              variant: "primary",
+              onClick: () => {
+                const target = deletingWorkspace;
+                setDeletingWorkspace(null);
+                void (async () => {
+                  try {
+                    await ctx2.workspaces.delete(target.workspaceId);
+                    const latest = pruneWorkspaceFromManifest(manifestRef.current ?? { projects }, target.workspaceId);
+                    if (latest.updatedProjects.length > 0 || latest.removedProjects.length > 0) {
+                      await put({ projects: latest.manifest.projects });
+                      if (latest.removedProjects.length > 0) void refreshBindings();
+                    }
+                  } catch (cause) {
+                    setError(interpolate(t("saveFailed"), { message: cause?.message ?? String(cause) }));
+                  }
+                })();
+              }
+            }, t("confirmDelete"))
+          )
+        },
+        h(
+          "div",
+          { className: "loom-preflight" },
+          deletingWorkspace.removedProjects.length > 0 && h(
+            "div",
+            { className: "loom-preflight-callout loom-preflight-callout-warn" },
+            interpolate(t("deleteWorkspaceDeletesProjects"), {
+              projects: deletingWorkspace.removedProjects.map((item) => item.title).join("\u3001")
+            })
+          ),
+          deletingWorkspace.updatedProjects.length > 0 && h(
+            "div",
+            { className: "loom-preflight-callout" },
+            interpolate(t("deleteWorkspaceUpdatesProjects"), {
+              projects: deletingWorkspace.updatedProjects.map((item) => item.title).join("\u3001")
+            })
+          ),
+          h("div", { className: "loom-muted" }, t("deleteWorkspaceKeepsFiles"))
+        )
+      ),
       assigning !== null && h(AssignProjectModal, {
         sessionTitle: assigning.title,
         currentBinding: bindings[assigning.id] === void 0 ? void 0 : bindings[assigning.id].projectId,

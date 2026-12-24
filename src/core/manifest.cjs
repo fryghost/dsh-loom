@@ -356,6 +356,59 @@ function removeProject(manifest, projectId) {
 }
 
 /**
+ * Remove an explicitly deleted workspace from every project that references it.
+ *
+ * - Projects with other members keep those members; if the deleted workspace
+ *   was the default start folder, fallback prefers the first remaining writable
+ *   member, then the first remaining member.
+ * - Projects whose ONLY member was `workspaceId` are removed together with it.
+ * - Unrelated projects and `chatsCwd` are preserved untouched.
+ */
+function pruneWorkspaceFromManifest(manifest, workspaceId) {
+  const normalized = normalizeManifest(manifest);
+  if (typeof workspaceId !== 'string' || workspaceId.length === 0) {
+    return { manifest: normalized, updatedProjects: [], removedProjects: [] };
+  }
+
+  const nextProjects = [];
+  const updatedProjects = [];
+  const removedProjects = [];
+
+  for (const project of normalized.projects) {
+    const hasTarget = project.members.some(member => member.workspaceId === workspaceId);
+    if (!hasTarget) {
+      nextProjects.push(project);
+      continue;
+    }
+    const remaining = project.members.filter(member => member.workspaceId !== workspaceId);
+    if (remaining.length === 0) {
+      removedProjects.push(project);
+      continue;
+    }
+    let defaultWorkspaceId = project.defaultWorkspaceId;
+    if (defaultWorkspaceId === workspaceId || !remaining.some(member => member.workspaceId === defaultWorkspaceId)) {
+      defaultWorkspaceId = (remaining.find(member => member.role === ROLE_WRITABLE) ?? remaining[0]).workspaceId;
+    }
+    const updated = {
+      ...project,
+      members: remaining,
+      defaultWorkspaceId,
+    };
+    nextProjects.push(updated);
+    updatedProjects.push(updated);
+  }
+
+  return {
+    manifest: normalizeManifest(withChatsCwd(normalized, {
+      schemaVersion: SCHEMA_VERSION,
+      projects: nextProjects,
+    })),
+    updatedProjects,
+    removedProjects,
+  };
+}
+
+/**
  * Carry a whole-manifest preference across a rebuild of one part of it.
  *
  * `chatsCwd` belongs to the manifest, not to any project, so an edit that
@@ -457,6 +510,7 @@ module.exports = {
   projectInstructionMode,
   projectStartWorkspaceId,
   projectsContaining,
+  pruneWorkspaceFromManifest,
   readManifest,
   removeProject,
   setChatsFolder,

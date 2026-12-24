@@ -12,6 +12,7 @@ const {
   normalizeComparablePath,
   normalizeManifest,
   projectsContaining,
+  pruneWorkspaceFromManifest,
   readManifest,
   removeProject,
   setChatsFolder,
@@ -389,5 +390,53 @@ test('mergeMembers applies explicit role overrides while preserving notes and un
     { workspaceId: 'ws-b', role: 'readonly', note: 'docs' },
     { workspaceId: 'ws-c', role: 'readonly' },
   ]);
+});
+
+test('pruneWorkspaceFromManifest removes member, falls back default to writable, and drops sole-member projects', () => {
+  const manifest = normalizeManifest({
+    schemaVersion: SCHEMA_VERSION,
+    chatsCwd: 'D:\\chats',
+    projects: [
+      {
+        id: 'p-multi',
+        title: 'Multi',
+        defaultWorkspaceId: 'ws-del',
+        members: [
+          { workspaceId: 'ws-del', role: 'writable' },
+          { workspaceId: 'ws-ro', role: 'readonly' },
+          { workspaceId: 'ws-rw', role: 'writable' },
+        ],
+      },
+      {
+        id: 'p-solo',
+        title: 'Solo',
+        members: [{ workspaceId: 'ws-del', role: 'writable' }],
+      },
+      {
+        id: 'p-other',
+        title: 'Other',
+        members: [{ workspaceId: 'ws-keep', role: 'writable' }],
+      },
+    ],
+  });
+
+  const result = pruneWorkspaceFromManifest(manifest, 'ws-del');
+  assert.deepEqual(result.removedProjects.map(p => p.id), ['p-solo']);
+  assert.deepEqual(result.updatedProjects.map(p => p.id), ['p-multi']);
+  assert.deepEqual(result.manifest.projects.map(p => p.id), ['p-multi', 'p-other']);
+  assert.deepEqual(result.manifest.projects[0].members.map(m => m.workspaceId), ['ws-ro', 'ws-rw']);
+  assert.equal(result.manifest.projects[0].defaultWorkspaceId, 'ws-rw', 'default start falls back to first remaining writable member');
+  assert.equal(chatsFolderOf(result.manifest), 'D:\\chats', 'chatsCwd is preserved');
+});
+
+test('pruneWorkspaceFromManifest is a no-op when no project references the workspace', () => {
+  const manifest = normalizeManifest({
+    schemaVersion: SCHEMA_VERSION,
+    projects: [{ id: 'p1', title: 'One', members: ['ws-a'] }],
+  });
+  const result = pruneWorkspaceFromManifest(manifest, 'ws-unclaimed');
+  assert.deepEqual(result.removedProjects, []);
+  assert.deepEqual(result.updatedProjects, []);
+  assert.deepEqual(result.manifest.projects.map(p => p.id), ['p1']);
 });
 
