@@ -40,6 +40,21 @@ const SCHEMA_VERSION = 2;
  */
 const CHATS_CWD = 'chatsCwd';
 
+/**
+ * How new 聊天 conversations allocate their working directory.
+ *
+ * - `'scratch'` (default when omitted): per-chat isolated temp directory under
+ *   `chatsCwd` (or `$DSH_HOME/chats/scratch`).
+ * - `'fixed'`: legacy single shared directory mode.
+ *
+ * Additive optional field — does not bump {@link SCHEMA_VERSION}, and omitted
+ * when default `'scratch'` so manifests remain byte-identical when unset.
+ */
+const CHAT_MODE = 'chatMode';
+const CHAT_MODE_SCRATCH = 'scratch';
+const CHAT_MODE_FIXED = 'fixed';
+const CHAT_MODES = [CHAT_MODE_SCRATCH, CHAT_MODE_FIXED];
+
 /** Membership roles describe what a folder contributes, not how it ranks. */
 const ROLE_WRITABLE = 'writable';
 const ROLE_READONLY = 'readonly';
@@ -78,6 +93,14 @@ function normalizeChatsCwd(value) {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function normalizeChatMode(value) {
+  return value === CHAT_MODE_FIXED ? CHAT_MODE_FIXED : undefined;
+}
+
+function chatModeOf(manifest) {
+  return manifest?.[CHAT_MODE] === CHAT_MODE_FIXED ? CHAT_MODE_FIXED : CHAT_MODE_SCRATCH;
 }
 
 /**
@@ -271,11 +294,13 @@ function normalizeManifest(raw, options = {}) {
   }
 
   const chatsCwd = normalizeChatsCwd(isPlainObject(raw) ? raw[CHATS_CWD] : undefined);
+  const chatMode = normalizeChatMode(isPlainObject(raw) ? raw[CHAT_MODE] : undefined);
 
   return {
     schemaVersion: SCHEMA_VERSION,
     projects,
     ...chatsCwd === undefined ? {} : { [CHATS_CWD]: chatsCwd },
+    ...chatMode === undefined ? {} : { [CHAT_MODE]: chatMode },
     dropped,
   };
 }
@@ -419,7 +444,12 @@ function pruneWorkspaceFromManifest(manifest, workspaceId) {
  */
 function withChatsCwd(previous, next) {
   const chatsCwd = normalizeChatsCwd(previous?.[CHATS_CWD]);
-  return chatsCwd === undefined ? next : { ...next, [CHATS_CWD]: chatsCwd };
+  const chatMode = normalizeChatMode(previous?.[CHAT_MODE]);
+  return {
+    ...next,
+    ...chatsCwd === undefined ? {} : { [CHATS_CWD]: chatsCwd },
+    ...chatMode === undefined ? {} : { [CHAT_MODE]: chatMode },
+  };
 }
 
 /**
@@ -477,10 +507,12 @@ function chatsFolderOf(manifest) {
 /** A copy of `manifest` with the default chat folder set, replaced, or cleared. */
 function setChatsFolder(manifest, path) {
   const chatsCwd = normalizeChatsCwd(path);
+  const chatMode = normalizeChatMode(manifest?.[CHAT_MODE]);
   return normalizeManifest({
     schemaVersion: SCHEMA_VERSION,
     projects: manifest?.projects || [],
     ...chatsCwd === undefined ? {} : { [CHATS_CWD]: chatsCwd },
+    ...chatMode === undefined ? {} : { [CHAT_MODE]: chatMode },
   });
 }
 
@@ -489,6 +521,10 @@ function createEmptyManifest() {
 }
 
 module.exports = {
+  CHAT_MODE,
+  CHAT_MODE_FIXED,
+  CHAT_MODE_SCRATCH,
+  CHAT_MODES,
   CHATS_CWD,
   INSTRUCTION_MODE_INDEX,
   INSTRUCTION_MODE_INLINE,
@@ -497,12 +533,14 @@ module.exports = {
   ROLE_WRITABLE,
   ROLES,
   SCHEMA_VERSION,
+  chatModeOf,
   chatsFolderOf,
   createEmptyManifest,
   defaultWorkspaceFor,
   findProject,
   mergeMembers,
   migrateFromV1,
+  normalizeChatMode,
   normalizeChatsCwd,
   normalizeComparablePath,
   normalizeInstructionMode,

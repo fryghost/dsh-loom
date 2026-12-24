@@ -54,6 +54,8 @@ const BRIDGE_NAMESPACE = 'dsh-loom';
 const BRIDGE_ENDPOINTS = Object.freeze([
   'getManifest', 'putManifest', 'preflight', 'report', 'planMigration', 'migrateSession',
   'searchSessions', 'getBindings', 'putBinding', 'putBindings',
+  'createChatSandbox', 'listChatSandboxes', 'planChatStorageMigration', 'migrateChatStorage',
+  'planChatGraduation', 'graduateChatToProject', 'cleanupChatSandboxes',
 ]);
 
 /**

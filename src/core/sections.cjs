@@ -175,7 +175,7 @@ function currentSessionId(sessionState) {
  * deletes the New Session row the moment a panel opens, and that row is one the
  * host deliberately keeps.
  */
-function deriveSections({ projects, snapshot, sessionState, sessionBindings, panelActive = false } = {}) {
+function deriveSections({ projects, snapshot, sessionState, sessionBindings, panelActive = false, hiddenWorkspaceIds } = {}) {
   const byId = (sessionState && sessionState.byId) || {};
   const archived = new Set((snapshot && snapshot.archivedSessionIds) || []);
   const projections = (sessionState && sessionState.projectionsBySession) || {};
@@ -193,6 +193,9 @@ function deriveSections({ projects, snapshot, sessionState, sessionBindings, pan
   const current = currentSessionId(sessionState);
   const highlighted = panelActive === true ? undefined : current;
   const workspaces = (snapshot && snapshot.items) || [];
+  const hiddenWs = hiddenWorkspaceIds instanceof Set
+    ? hiddenWorkspaceIds
+    : new Set(hiddenWorkspaceIds || []);
   const workspaceById = new Map(workspaces.map(workspace => [workspace.workspaceId, workspace]));
 
   // Which projects claim each folder, by title. A folder may appear under any
@@ -309,7 +312,9 @@ function deriveSections({ projects, snapshot, sessionState, sessionBindings, pan
   // sessions to its claiming project(s), EXCEPT sessions explicitly bound as
   // standalone (`projectId: null`), which remain visible right under their
   // workspace row.
-  const workspaceRows = workspaces.map(workspace => {
+  const workspaceRows = workspaces
+    .filter(workspace => !hiddenWs.has(workspace.workspaceId))
+    .map(workspace => {
     const claimedBy = claimsByWorkspaceId.get(workspace.workspaceId) || [];
     const allIds = workspaceSessionIds(workspace);
     const ids = claimedBy.length > 0

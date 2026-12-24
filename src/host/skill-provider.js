@@ -112,6 +112,9 @@ function createSkillProvider(deps) {
     async list(options = {}) {
       const cwd = options.cwd;
       if (typeof cwd !== 'string' || cwd.length === 0) return [];
+      if (typeof deps.isChatSandboxPath === 'function' && await deps.isChatSandboxPath(cwd)) {
+        return [];
+      }
 
       const located = await deps.getProjectsForPath(cwd);
       if (located === undefined || located.projects.length === 0) return [];

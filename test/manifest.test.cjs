@@ -2,13 +2,18 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
+  CHAT_MODE,
+  CHAT_MODE_FIXED,
+  CHAT_MODE_SCRATCH,
   SCHEMA_VERSION,
+  chatModeOf,
   chatsFolderOf,
   createEmptyManifest,
   defaultWorkspaceFor,
   findProject,
   mergeMembers,
   migrateFromV1,
+  normalizeChatMode,
   normalizeComparablePath,
   normalizeManifest,
   projectsContaining,
@@ -438,5 +443,31 @@ test('pruneWorkspaceFromManifest is a no-op when no project references the works
   assert.deepEqual(result.removedProjects, []);
   assert.deepEqual(result.updatedProjects, []);
   assert.deepEqual(result.manifest.projects.map(p => p.id), ['p1']);
+});
+
+test('chatMode defaults to scratch, omits when unset/scratch, and survives project and chatsCwd updates', () => {
+  const bare = normalizeManifest({ schemaVersion: SCHEMA_VERSION, projects: [] });
+  assert.equal(CHAT_MODE in bare, false);
+  assert.equal(chatModeOf(bare), CHAT_MODE_SCRATCH);
+  assert.equal(normalizeChatMode('scratch'), undefined);
+  assert.equal(normalizeChatMode('bogus'), undefined);
+  assert.equal(normalizeChatMode('fixed'), CHAT_MODE_FIXED);
+
+  const fixed = normalizeManifest({ schemaVersion: SCHEMA_VERSION, chatMode: 'fixed', projects: [{ id: 'p1', title: 'P', members: ['ws-a'] }] });
+  assert.equal(fixed[CHAT_MODE], CHAT_MODE_FIXED);
+  assert.equal(chatModeOf(fixed), CHAT_MODE_FIXED);
+
+  const afterUpsert = upsertProject(fixed, { id: 'p2', title: 'P2', members: ['ws-b'] });
+  assert.equal(afterUpsert[CHAT_MODE], CHAT_MODE_FIXED);
+
+  const afterChats = setChatsFolder(afterUpsert, 'D:\\legacy-chat');
+  assert.equal(afterChats[CHAT_MODE], CHAT_MODE_FIXED);
+  assert.equal(chatsFolderOf(afterChats), 'D:\\legacy-chat');
+
+  const afterRemove = removeProject(afterChats, 'p1');
+  assert.equal(afterRemove[CHAT_MODE], CHAT_MODE_FIXED);
+
+  const afterPrune = pruneWorkspaceFromManifest(afterRemove, 'ws-b').manifest;
+  assert.equal(afterPrune[CHAT_MODE], CHAT_MODE_FIXED);
 });
 

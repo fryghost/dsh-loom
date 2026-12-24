@@ -14,12 +14,26 @@
  * refusing to load is not.
  */
 
-import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { appendFile, lstat, mkdir, readFile, realpath, rename, stat } from 'node:fs/promises';
 
 import { loadManifest, saveManifest } from './host/manifest-store.js';
+import {
+  defaultSandboxesPath,
+  getGraduationNote,
+  isManagedPathInStore,
+} from './host/chat-sandbox-store.js';
+import {
+  cleanupChatSandboxesOp,
+  createChatSandboxOp,
+  graduateChatToProjectOp,
+  listChatSandboxesOp,
+  migrateChatStorageOp,
+  planChatGraduationOp,
+  planChatStorageMigrationOp,
+  seedSessionCopyToPath,
+} from './host/chat-sandbox-ops.js';
 import {
   defaultBindingsPath,
   loadBindings,
@@ -289,82 +303,8 @@ async function migrateSessionWith(ctx, sessionId, targetWorkspaceId) {
     return { ok: false, code: `migration/${plan.reason}`, message: plan.reason, details: { reason: plan.reason } };
   }
 
-  const query = ctx.get('sessionQuery');
-  const registry = ctx.get('workspaceRegistry');
-  const target = registry.get(targetWorkspaceId);
-  const snapshot = await query.readSession(sessionId);
-  const seed = snapshot.events.slice(0, plan.boundary + 1);
-
-  // Preset composition mirrors `ApiSessionAgentController.composeAgent`: resolve
-  // the source's preset, then mount it into the new agent's scoped context
-  // before publication. Without a registry the session still works; it simply
-  // carries the default tool surface.
-  const presets = ctx.get('agentPresets');
-  let agentPreset;
-  let setup;
-  if (presets !== undefined && typeof presets.resolve === 'function' && typeof presets.mount === 'function') {
-    try {
-      agentPreset = (await presets.resolve(snapshot.session.agentPreset)).id;
-      setup = async (agentCtx) => { await presets.mount(agentCtx, agentPreset); };
-    } catch (reason) {
-      return {
-        ok: false,
-        code: 'migration-preset-unavailable',
-        message: reason instanceof Error ? reason.message : String(reason),
-      };
-    }
-  }
-
-  const model = ctx.get('agentDefaultModel')?.currentSelection?.();
-  const newSessionId = `session-${randomUUID()}`;
-  try {
-    await agents.create({
-      sessionId: newSessionId,
-      seed,
-      inheritedEventCount: seed.length,
-      meta: {
-        cwd: target.path,
-        // NOT optional — see this function's header. Without it the copied
-        // watermarks name a foreign session with nothing to explain them, and
-        // DSH rejects the whole log as corrupt.
-        parentSession: snapshot.session.id,
-        isSeeded: true,
-        ...agentPreset === undefined ? {} : { agentPreset },
-      },
-      ...model === undefined ? {} : { agentOptions: model },
-      ...setup === undefined ? {} : { setup },
-    });
-  } catch (reason) {
-    return {
-      ok: false,
-      code: 'migration-create-failed',
-      message: reason instanceof Error ? reason.message : String(reason),
-    };
-  }
-
-  // The copy already exists and its cwd equals the target path, so Loom's
-  // "resident" rule lists it under that workspace even if this attach fails.
-  // Failure is therefore reported, not rolled back: deleting a session the user
-  // can already open would be worse than an account that self-heals.
-  let attached = true;
-  let attachError;
-  try {
-    await target.attachSession(newSessionId);
-  } catch (reason) {
-    attached = false;
-    attachError = reason instanceof Error ? reason.message : String(reason);
-  }
-
-  return {
-    ok: true,
-    value: {
-      sessionId: newSessionId,
-      copiedEvents: plan.copiedEvents,
-      droppedEvents: plan.droppedEvents,
-      attached,
-      ...attachError === undefined ? {} : { attachError },
-    },
-  };
+  const target = ctx.get('workspaceRegistry').get(targetWorkspaceId);
+  return seedSessionCopyToPath(ctx, sessionId, target.path, { attachWorkspace: target });
 }
 
 function createRpcHandler(ctx, dshHome, invalidateSkillCatalog = () => {}) {
@@ -654,6 +594,55 @@ function createRpcHandler(ctx, dshHome, invalidateSkillCatalog = () => {}) {
           return { ok: true, value: migrated.value };
         }
 
+        case 'createChatSandbox': {
+          const result = await createChatSandboxOp({ ctx, dshHome }, payload);
+          return result.ok
+            ? { ok: true, value: result.value }
+            : { ok: false, error: { code: result.code, message: result.message, details: result.details ?? {} } };
+        }
+
+        case 'listChatSandboxes': {
+          const result = await listChatSandboxesOp({ ctx, dshHome }, payload);
+          return result.ok
+            ? { ok: true, value: result.value }
+            : { ok: false, error: { code: result.code, message: result.message, details: result.details ?? {} } };
+        }
+
+        case 'planChatStorageMigration': {
+          const result = await planChatStorageMigrationOp({ ctx, dshHome }, payload);
+          return result.ok
+            ? { ok: true, value: result.value }
+            : { ok: false, error: { code: result.code, message: result.message, details: result.details ?? {} } };
+        }
+
+        case 'migrateChatStorage': {
+          const result = await migrateChatStorageOp({ ctx, dshHome }, payload);
+          return result.ok
+            ? { ok: true, value: result.value }
+            : { ok: false, error: { code: result.code, message: result.message, details: result.details ?? {} } };
+        }
+
+        case 'planChatGraduation': {
+          const result = await planChatGraduationOp({ ctx, dshHome }, payload);
+          return result.ok
+            ? { ok: true, value: result.value }
+            : { ok: false, error: { code: result.code, message: result.message, details: result.details ?? {} } };
+        }
+
+        case 'graduateChatToProject': {
+          const result = await graduateChatToProjectOp({ ctx, dshHome }, payload);
+          return result.ok
+            ? { ok: true, value: result.value }
+            : { ok: false, error: { code: result.code, message: result.message, details: result.details ?? {} } };
+        }
+
+        case 'cleanupChatSandboxes': {
+          const result = await cleanupChatSandboxesOp({ ctx, dshHome }, payload);
+          return result.ok
+            ? { ok: true, value: result.value }
+            : { ok: false, error: { code: result.code, message: result.message, details: result.details ?? {} } };
+        }
+
         default:
           return {
             ok: false,
@@ -817,9 +806,11 @@ function apply(ctx, config = {}) {
 
   // Register the sibling-folder skill provider. `inject` keeps Loom loadable
   // when no skills registry exists in this composition.
+  const sandboxesPath = defaultSandboxesPath(dshHome);
   ctx.inject(['skills'], (scope) => {
     const provider = createSkillProvider({
       getProjectsForPath,
+      isChatSandboxPath: cwd => isManagedPathInStore(sandboxesPath, cwd),
       includeProfileSkill: true,
       readText: async path => await readFile(path, { encoding: 'utf8' }),
     });
@@ -839,6 +830,7 @@ function apply(ctx, config = {}) {
       const loaded = await loadBindings(bindingsPath);
       return loaded.bindings[sessionId];
     },
+    getGraduationNote: async (sessionId) => await getGraduationNote(sandboxesPath, sessionId),
     getSandboxInfo: async () => {
       const sandboxPolicy = typeof ctx.get === 'function' ? ctx.get('sandboxPolicy') : undefined;
       const sandboxMode = sandboxPolicy?.defaultMode ?? 'unknown';
@@ -880,4 +872,5 @@ export {
   resolveDshHome,
   resolvePaths,
   respondToBridge,
+  seedSessionCopyToPath,
 };

@@ -298,7 +298,7 @@ const memberIds = saved => JSON.parse(JSON.stringify(saved.members.map(m => m.wo
 /** Render `LoomSidebar` with every prop known, so no effect has to run. */
 function renderSidebar({
   projects, sessions = SESSIONS, snapshot = SNAPSHOT, sessionBindings, panelActive = false,
-  activeTab, chatsCwd = undefined, onNewChat = NOOP, onSetChatsCwd = NOOP, onMigrateSession = NOOP,
+  activeTab, chatsCwd = undefined, chatMode = 'scratch', onNewChat = NOOP, onSetChatsCwd = NOOP, onMigrateSession = NOOP,
 }) {
   const { React, server } = loadReact();
   const loom = loadBundle(React, { activeTab });
@@ -308,7 +308,7 @@ function renderSidebar({
     onDeleteProject: NOOP, onPreflightProject: NOOP, onRenameSession: NOOP, onForkSession: NOOP,
     onArchiveSession: NOOP, onMigrateSession,
     onRenameWorkspace: NOOP, onDeleteWorkspace: NOOP,
-    chatsCwd, onNewChat, onSetChatsCwd,
+    chatsCwd, chatMode, onNewChat, onSetChatsCwd,
   });
   return server.renderToStaticMarkup(element);
 }
@@ -683,23 +683,32 @@ test('the 聊天 band starts a chat through its own handler', t => {
   void calls;
 });
 
-test('the 聊天 band states where a new chat will start', t => {
+test('the 聊天 band states where a new chat will start in scratch and fixed modes', t => {
   if (!ready) return t.skip('react / react-dom / DSH checkout unavailable');
-  const [, unset] = sectionBands({ projects: [] });
-  assert.match(unset, /chatsFolderHint/, 'with nothing chosen the band explains the pick step');
+  const [, scratch] = sectionBands({ projects: [] });
+  assert.match(scratch, /chatDefaultSandboxRoot/, 'default scratch mode reports the isolated root');
 
-  const [, set] = sectionBands({ projects: [], chatsCwd: 'D:\\work\\chat' });
+  const [, unset] = sectionBands({ projects: [], chatMode: 'fixed' });
+  assert.match(unset, /chatsFolderHint/, 'fixed mode with no folder explains the pick step');
+
+  const [, set] = sectionBands({ projects: [], chatMode: 'fixed', chatsCwd: 'D:\\work\\chat' });
   assert.ok(set.includes('D:\\work\\chat'), 'with a folder chosen the band names it');
   assert.doesNotMatch(set, /chatsFolderHint/, 'and stops asking the user to pick one');
 });
 
-test('the 聊天 band clears and sets its folder from its own menu', t => {
+test('the 聊天 band menu exposes P5 storage actions and fixed-mode folder actions', t => {
   if (!ready) return t.skip('react / react-dom / DSH checkout unavailable');
-  const [, unset] = sectionBands({ projects: [] });
-  assert.match(unset, /data-menu-item="set"/, 'setting is always available');
+  const [, scratch] = sectionBands({ projects: [] });
+  assert.match(scratch, /data-menu-item="changeStorage"/);
+  assert.match(scratch, /data-menu-item="manageTemp"/);
+  assert.match(scratch, /data-menu-item="toggleMode"/);
+  assert.doesNotMatch(scratch, /data-menu-item="set"/, 'fixed-folder items stay hidden in scratch mode');
+
+  const [, unset] = sectionBands({ projects: [], chatMode: 'fixed' });
+  assert.match(unset, /data-menu-item="set"/, 'setting is available in fixed mode');
   assert.doesNotMatch(unset, /data-menu-item="clear"/, 'there is nothing to clear yet');
 
-  const [, set] = sectionBands({ projects: [], chatsCwd: '/work/chat' });
+  const [, set] = sectionBands({ projects: [], chatMode: 'fixed', chatsCwd: '/work/chat' });
   assert.match(set, /data-menu-item="set"/, 'setting stays available');
   assert.match(set, /data-menu-item="clear"/, 'and clearing appears once a folder is set');
 });
@@ -1188,6 +1197,353 @@ test('QuickOrganizeModal lists unclaimed folders, toggles selection, and invokes
     });
     assert.deepEqual(JSON.parse(JSON.stringify(converted)), ['ws-1', 'ws-2'],
       'batch convert submits selected unclaimed folders sorted by latest activity desc');
+  } finally {
+    act(() => { root.unmount(); });
+    container.remove();
+  }
+});
+
+/* ------------------------------------------------------------------ *
+ * P5 interactive flows: ChatStorageModal, GraduateChatModal, TempFiles
+ * ------------------------------------------------------------------ */
+
+test('ChatStorageModal handles overlap block, non-empty dsh-chats shortcut, and preflight bill', async t => {
+  if (!domReady) return t.skip('react-dom/client (or a DOM) unavailable');
+  const { React, ReactDOM, act } = loadDom();
+  const loom = loadBundle(React);
+  const planCalls = [];
+  let pickPath = 'D:/work/existing';
+
+  const bridge = {
+    planChatStorageMigration: async payload => {
+      planCalls.push({ ...payload });
+      if (payload.targetRoot === 'D:/repo/project') {
+        return { valid: false, code: 'overlaps-workspace' };
+      }
+      if (!payload.createSubfolder) {
+        return { valid: false, code: 'not-empty', suggestedSubfolder: 'D:/work/existing/dsh-chats' };
+      }
+      return {
+        valid: true,
+        sourceRoot: 'C:/Users/u/.dsh/chats/scratch',
+        targetRoot: 'D:/work/existing/dsh-chats',
+        activeCount: 2,
+        activeBytes: 2048,
+        archivedCount: 1,
+        archivedBytes: 512,
+        hasCaches: true,
+        cacheBytes: 4096,
+        runningCount: 1,
+        noTurnCount: 0,
+      };
+    },
+    migrateChatStorage: async () => ({
+      migratedActive: 2, migratedArchived: 1, cleanedArchived: 0, freedBytes: 4096,
+      targetRoot: 'D:/work/existing/dsh-chats', migratedSessions: [], skipped: [], failed: [],
+    }),
+  };
+
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = ReactDOM.createRoot(container);
+  const findButton = text => [...container.querySelectorAll('button')].find(b => b.textContent === text);
+  try {
+    act(() => {
+      root.render(React.createElement(loom.ChatStorageModal, {
+        currentRoot: 'C:/Users/u/.dsh/chats/scratch',
+        onPickFolder: async () => ({ path: pickPath }),
+        bridge,
+        onMigrated: async () => {},
+        onClose: () => {},
+        t: key => (key === 'chatStorageSuggested' ? 'chatStorageSuggested:{path}' : key),
+      }));
+    });
+
+    await act(async () => {
+      findButton('chatStoragePick').click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    assert.ok(container.innerHTML.includes('chatStorageNotEmpty'), 'non-empty warning renders');
+    assert.ok(container.innerHTML.includes('D:/work/existing/dsh-chats'), 'suggested subfolder renders');
+    assert.equal(findButton('chatStorageConfirm').disabled, true, 'confirm disabled on non-empty');
+
+    await act(async () => {
+      findButton('chatStorageUseSubfolder').click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    assert.equal(planCalls.at(-1).createSubfolder, true, '1-click button re-plans with createSubfolder: true');
+    assert.ok(container.innerHTML.includes('chatStoragePlanTitle'), 'preflight bill renders');
+    assert.ok(container.innerHTML.includes('chatStorageOptMigrateActive'));
+    assert.ok(container.innerHTML.includes('chatStorageOptSkipCaches'));
+    assert.ok(container.innerHTML.includes('chatStorageOptCleanupArchived'));
+    const checks = [...container.querySelectorAll('.loom-check-row input[type="checkbox"]')];
+    assert.equal(checks[0].checked, true, 'migrateActive defaults to checked');
+    assert.equal(checks[1].checked, true, 'skipCaches defaults to checked');
+    assert.equal(checks[2].checked, false, 'cleanupArchived defaults to unchecked');
+    assert.equal(findButton('chatStorageConfirm').disabled, false, 'confirm enabled on valid plan');
+
+    pickPath = 'D:/repo/project';
+    await act(async () => {
+      findButton('chatStoragePick').click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    assert.ok(container.innerHTML.includes('chatStorageErrorOverlap'), 'workspace overlap is hard-blocked');
+    assert.equal(findButton('chatStorageConfirm').disabled, true, 'confirm disabled on overlap');
+  } finally {
+    act(() => { root.unmount(); });
+    container.remove();
+  }
+});
+
+test('GraduateChatModal supports all-readonly fallback, conflict rename, and default move', async t => {
+  if (!domReady) return t.skip('react-dom/client (or a DOM) unavailable');
+  const { React, ReactDOM, act } = loadDom();
+  const loom = loadBundle(React);
+  let submitted;
+
+  const projects = [
+    { id: 'p-ro', title: 'ReadOnly Proj', members: [{ workspaceId: 'ws-ro', role: 'readonly' }] },
+    { id: 'p-rw', title: 'Writable Proj', members: [{ workspaceId: 'ws-rw', role: 'writable' }] },
+  ];
+  const snapshot = {
+    items: [
+      { workspaceId: 'ws-ro', title: 'RO', path: '/repo/ro' },
+      { workspaceId: 'ws-rw', title: 'RW', path: '/repo/rw' },
+    ],
+  };
+  const bridge = {
+    planChatGraduation: async () => ({
+      sessionId: 'chat-1',
+      sandboxPath: 'D:/dsh-chats/20261225-010000-ab12',
+      sourceAgentPreset: 'chat',
+      willUpgradePreset: true,
+      files: [
+        { relativePath: 'script.py', size: 120, conflict: true, renamedRelativePath: 'script-from-chat.py' },
+        { relativePath: 'notes.md', size: 80, conflict: false },
+      ],
+      noiseSummary: { node_modules: { fileCount: 5, bytes: 50000 } },
+      truncated: false,
+    }),
+    graduateChatToProject: async payload => {
+      submitted = payload;
+      return {
+        newSessionId: 'proj-sess-1',
+        sourceSessionId: 'chat-1',
+        copiedFiles: [
+          { from: 'D:/dsh-chats/20261225-010000-ab12/script.py', to: '/repo/rw/script-from-chat.py', relativePath: 'script-from-chat.py', renamed: true },
+          { from: 'D:/dsh-chats/20261225-010000-ab12/notes.md', to: '/repo/rw/notes.md', relativePath: 'notes.md', renamed: false },
+        ],
+        skippedConflicts: [],
+        cleanedSandbox: true,
+      };
+    },
+  };
+
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = ReactDOM.createRoot(container);
+  const findButton = text => [...container.querySelectorAll('button')].find(b => b.textContent === text);
+  try {
+    await act(async () => {
+      root.render(React.createElement(loom.GraduateChatModal, {
+        sessionId: 'chat-1',
+        sessionTitle: 'Draft Script',
+        projects,
+        snapshot,
+        selectedProjectId: 'p-ro',
+        bridge,
+        onGraduated: async () => {},
+        onOpenSession: () => {},
+        onClose: () => {},
+        t: key => (key === 'graduateConflictBadge' ? 'graduateConflictBadge:{next}' : key),
+      }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    assert.ok(container.innerHTML.includes('graduateChatPresetNotice'), 'chat preset upgrade notice renders');
+    assert.ok(container.innerHTML.includes('graduateAllReadonlyNotice'), 'all-readonly fallback notice renders');
+    assert.equal(container.querySelectorAll('.loom-graduate-file').length, 0, 'file checklist hidden when all-readonly');
+    assert.ok(findButton('graduateConfirmDialogue') !== undefined, 'dialogue-only confirm button renders');
+
+    await act(async () => {
+      findButton('graduateConfirmDialogue').click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    assert.equal(submitted.fileAction, 'copy', 'dialogue-only all-readonly graduation must never request sandbox deletion');
+    assert.deepEqual(JSON.parse(JSON.stringify(submitted.selectedFiles)), []);
+
+    submitted = undefined;
+    await act(async () => {
+      root.render(React.createElement(loom.GraduateChatModal, {
+        key: 'rw-case',
+        sessionId: 'chat-1',
+        sessionTitle: 'Draft Script',
+        projects,
+        snapshot,
+        selectedProjectId: 'p-rw',
+        bridge,
+        onGraduated: async () => {},
+        onOpenSession: () => {},
+        onClose: () => {},
+        t: key => (key === 'graduateConflictBadge' ? 'graduateConflictBadge:{next}' : key),
+      }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    assert.equal(container.querySelectorAll('.loom-graduate-file').length, 2, 'file checklist renders all files');
+    assert.ok(container.innerHTML.includes('script-from-chat.py'), 'conflict rename target renders');
+    assert.ok(container.innerHTML.includes('graduateNoiseToggle'), 'noise summary toggle renders');
+
+    await act(async () => {
+      findButton('graduateConfirm').click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    assert.equal(submitted.targetProjectId, 'p-rw');
+    assert.equal(submitted.targetWorkspaceId, 'ws-rw');
+    assert.equal(submitted.conflictStrategy, 'rename', 'conflict strategy defaults to rename');
+    assert.equal(submitted.fileAction, 'move', 'file action defaults to move');
+    assert.deepEqual(JSON.parse(JSON.stringify(submitted.selectedFiles)), ['script.py', 'notes.md']);
+    assert.ok(findButton('graduateOpenSession') !== undefined, 'result dialog offers opening the project session');
+  } finally {
+    act(() => { root.unmount(); });
+    container.remove();
+  }
+});
+
+test('ManageTempFilesModal shows summary, C-drive tip, safety note, and cleans archived sandboxes', async t => {
+  if (!domReady) return t.skip('react-dom/client (or a DOM) unavailable');
+  const { React, ReactDOM, act } = loadDom();
+  const loom = loadBundle(React);
+  const cleanupCalls = [];
+
+  const bridge = {
+    listChatSandboxes: async () => ({
+      rootPath: 'C:/Users/u/.dsh/chats/scratch',
+      defaultRootPath: 'C:/Users/u/.dsh/chats/scratch',
+      isSystemDrive: true,
+      totalCount: 2,
+      totalBytes: 120 * 1024 * 1024,
+      sandboxes: [
+        { sessionId: 's-act', path: 'C:/Users/u/.dsh/chats/scratch/20261225-010000-aa11', status: 'active', isArchived: false, hasFiles: true, fileCount: 3, bytes: 100 * 1024 * 1024 },
+        { sessionId: 's-arc', path: 'C:/Users/u/.dsh/chats/scratch/20261224-010000-bb22', status: 'archived', isArchived: true, hasFiles: true, fileCount: 2, bytes: 20 * 1024 * 1024 },
+      ],
+    }),
+    cleanupChatSandboxes: async payload => {
+      cleanupCalls.push({ ...payload });
+      return { removedCount: 1, freedBytes: 20 * 1024 * 1024, skipped: [], failed: [] };
+    },
+  };
+
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = ReactDOM.createRoot(container);
+  const findButton = text => [...container.querySelectorAll('button')].find(b => b.textContent === text);
+  try {
+    await act(async () => {
+      root.render(React.createElement(loom.ManageTempFilesModal, {
+        open: true,
+        bridge,
+        sessionState: { byId: { 's-act': { displayTitle: 'Active Chat' }, 's-arc': { displayTitle: 'Archived Chat' } } },
+        onChangeStorage: () => {},
+        onClose: () => {},
+        t: key => key,
+      }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    assert.ok(container.innerHTML.includes('tempSummary'));
+    assert.ok(container.innerHTML.includes('tempSystemDriveTip'), 'C-drive warning renders above 100 MB');
+    assert.ok(container.innerHTML.includes('tempSafetyNote'), 'safety note renders');
+    assert.ok(container.innerHTML.includes('Active Chat'));
+    assert.ok(container.innerHTML.includes('Archived Chat'));
+
+    await act(async () => {
+      findButton('tempCleanArchived').click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    assert.equal(cleanupCalls.length, 1);
+    assert.equal(cleanupCalls[0].mode, 'archived');
+    assert.ok(container.innerHTML.includes('tempCleanDone'));
+  } finally {
+    act(() => { root.unmount(); });
+    container.remove();
+  }
+});
+
+test('blank sandbox chat row renders newChat instead of raw sandbox dir name and hides backing workspace', async t => {
+  if (!domReady) return t.skip('react-dom/client (or a DOM) unavailable');
+  const { React, ReactDOM, act } = loadDom();
+  const loomChats = loadBundle(React, { activeTab: 'chats' });
+  const loomProjects = loadBundle(React, { activeTab: 'projects' });
+  const sharedProps = {
+    projects: [],
+    snapshot: {
+      items: [
+        { workspaceId: 'ws-chat-1', title: '聊天', path: 'D:/dsh-chats/20261225-022343-eecc01', sessionIds: ['s-blank'] },
+        { workspaceId: 'ws-user', title: 'UserRepo', path: 'D:/work/repo', sessionIds: ['s-user'] },
+      ],
+      archivedSessionIds: [],
+      pinnedSessionIds: [],
+    },
+    sessionState: {
+      ids: ['s-blank', 's-user'],
+      byId: {
+        's-blank': {
+          id: 's-blank',
+          displayTitle: '20261225-022343-eecc01',
+          cwd: 'D:/dsh-chats/20261225-022343-eecc01',
+          running: false,
+          blank: true,
+          updatedAt: Date.now(),
+          retainedBy: { mainView: 1 },
+        },
+        's-user': {
+          id: 's-user',
+          title: 'Active work',
+          displayTitle: 'Active work',
+          cwd: 'D:/work/repo',
+          running: false,
+          blank: false,
+          updatedAt: Date.now(),
+          retainedBy: {},
+        },
+      },
+      projectionsBySession: {
+        's-blank': { state: 'ready', values: {} },
+        's-user': { state: 'ready', values: {} },
+      },
+    },
+    hiddenWorkspaceIds: new Set(['ws-chat-1']),
+    panelActive: false,
+    onOpenSession: () => {},
+    onStartSession: () => {},
+    onNewProject: () => {},
+    onEditProject: () => {},
+    onDeleteProject: () => {},
+    onPreflightProject: () => {},
+    onRenameSession: () => {},
+    onForkSession: () => {},
+    onArchiveSession: () => {},
+    onMigrateSession: () => {},
+    onRenameWorkspace: () => {},
+    onDeleteWorkspace: () => {},
+    onNewChat: () => {},
+    t: key => key,
+  };
+
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = ReactDOM.createRoot(container);
+  try {
+    await act(async () => {
+      root.render(React.createElement(loomChats.LoomSidebar, sharedProps));
+    });
+    assert.ok(container.innerHTML.includes('newChat'), 'blank sandbox chat row should display newChat');
+    assert.ok(!container.innerHTML.includes('20261225-022343-eecc01'), 'raw sandbox dir name must not leak into chat row');
+
+    await act(async () => {
+      root.render(React.createElement(loomProjects.LoomSidebar, sharedProps));
+    });
+    assert.ok(container.innerHTML.includes('UserRepo'), 'user workspace stays visible under projects tab');
+    assert.ok(!container.innerHTML.includes('ws-chat-1'), 'hidden backing workspace stays hidden under projects tab');
+    assert.ok(!container.innerHTML.includes('20261225-022343-eecc01'), 'backing workspace path must not appear under projects tab');
   } finally {
     act(() => { root.unmount(); });
     container.remove();

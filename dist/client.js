@@ -19,7 +19,14 @@ var require_bridge = __commonJS({
       "searchSessions",
       "getBindings",
       "putBinding",
-      "putBindings"
+      "putBindings",
+      "createChatSandbox",
+      "listChatSandboxes",
+      "planChatStorageMigration",
+      "migrateChatStorage",
+      "planChatGraduation",
+      "graduateChatToProject",
+      "cleanupChatSandboxes"
     ]);
     function bridgePath(endpoint) {
       return `${BRIDGE_CHANNEL2}/${BRIDGE_NAMESPACE}/${endpoint}`;
@@ -42,6 +49,10 @@ var require_manifest = __commonJS({
   "src/core/manifest.cjs"(exports2, module2) {
     var SCHEMA_VERSION = 2;
     var CHATS_CWD = "chatsCwd";
+    var CHAT_MODE = "chatMode";
+    var CHAT_MODE_SCRATCH = "scratch";
+    var CHAT_MODE_FIXED = "fixed";
+    var CHAT_MODES = [CHAT_MODE_SCRATCH, CHAT_MODE_FIXED];
     var ROLE_WRITABLE = "writable";
     var ROLE_READONLY = "readonly";
     var ROLES = [ROLE_WRITABLE, ROLE_READONLY];
@@ -55,6 +66,12 @@ var require_manifest = __commonJS({
       if (typeof value !== "string") return void 0;
       const trimmed = value.trim();
       return trimmed.length > 0 ? trimmed : void 0;
+    }
+    function normalizeChatMode(value) {
+      return value === CHAT_MODE_FIXED ? CHAT_MODE_FIXED : void 0;
+    }
+    function chatModeOf(manifest) {
+      return manifest?.[CHAT_MODE] === CHAT_MODE_FIXED ? CHAT_MODE_FIXED : CHAT_MODE_SCRATCH;
     }
     function normalizeComparablePath(value) {
       if (typeof value !== "string") return "";
@@ -166,10 +183,12 @@ var require_manifest = __commonJS({
         });
       }
       const chatsCwd = normalizeChatsCwd(isPlainObject(raw) ? raw[CHATS_CWD] : void 0);
+      const chatMode = normalizeChatMode(isPlainObject(raw) ? raw[CHAT_MODE] : void 0);
       return {
         schemaVersion: SCHEMA_VERSION,
         projects,
         ...chatsCwd === void 0 ? {} : { [CHATS_CWD]: chatsCwd },
+        ...chatMode === void 0 ? {} : { [CHAT_MODE]: chatMode },
         dropped
       };
     }
@@ -258,7 +277,12 @@ var require_manifest = __commonJS({
     }
     function withChatsCwd(previous, next) {
       const chatsCwd = normalizeChatsCwd(previous?.[CHATS_CWD]);
-      return chatsCwd === void 0 ? next : { ...next, [CHATS_CWD]: chatsCwd };
+      const chatMode = normalizeChatMode(previous?.[CHAT_MODE]);
+      return {
+        ...next,
+        ...chatsCwd === void 0 ? {} : { [CHATS_CWD]: chatsCwd },
+        ...chatMode === void 0 ? {} : { [CHAT_MODE]: chatMode }
+      };
     }
     function migrateFromV1(value) {
       const groups = Array.isArray(value) ? value : isPlainObject(value) ? value.groups : void 0;
@@ -288,16 +312,22 @@ var require_manifest = __commonJS({
     }
     function setChatsFolder(manifest, path) {
       const chatsCwd = normalizeChatsCwd(path);
+      const chatMode = normalizeChatMode(manifest?.[CHAT_MODE]);
       return normalizeManifest({
         schemaVersion: SCHEMA_VERSION,
         projects: manifest?.projects || [],
-        ...chatsCwd === void 0 ? {} : { [CHATS_CWD]: chatsCwd }
+        ...chatsCwd === void 0 ? {} : { [CHATS_CWD]: chatsCwd },
+        ...chatMode === void 0 ? {} : { [CHAT_MODE]: chatMode }
       });
     }
     function createEmptyManifest() {
       return { schemaVersion: SCHEMA_VERSION, projects: [], dropped: [] };
     }
     module2.exports = {
+      CHAT_MODE,
+      CHAT_MODE_FIXED,
+      CHAT_MODE_SCRATCH,
+      CHAT_MODES,
       CHATS_CWD,
       INSTRUCTION_MODE_INDEX,
       INSTRUCTION_MODE_INLINE,
@@ -306,12 +336,14 @@ var require_manifest = __commonJS({
       ROLE_WRITABLE,
       ROLES,
       SCHEMA_VERSION,
+      chatModeOf,
       chatsFolderOf,
       createEmptyManifest,
       defaultWorkspaceFor,
       findProject,
       mergeMembers: mergeMembers2,
       migrateFromV1,
+      normalizeChatMode,
       normalizeChatsCwd,
       normalizeComparablePath,
       normalizeInstructionMode,
@@ -344,7 +376,7 @@ var require_sections = __commonJS({
       }
       return void 0;
     }
-    function deriveSections2({ projects, snapshot, sessionState, sessionBindings, panelActive = false } = {}) {
+    function deriveSections2({ projects, snapshot, sessionState, sessionBindings, panelActive = false, hiddenWorkspaceIds } = {}) {
       const byId = sessionState && sessionState.byId || {};
       const archived = new Set(snapshot && snapshot.archivedSessionIds || []);
       const projections = sessionState && sessionState.projectionsBySession || {};
@@ -352,6 +384,7 @@ var require_sections = __commonJS({
       const current = currentSessionId(sessionState);
       const highlighted = panelActive === true ? void 0 : current;
       const workspaces = snapshot && snapshot.items || [];
+      const hiddenWs = hiddenWorkspaceIds instanceof Set ? hiddenWorkspaceIds : new Set(hiddenWorkspaceIds || []);
       const workspaceById = new Map(workspaces.map((workspace) => [workspace.workspaceId, workspace]));
       const claimsByWorkspaceId = /* @__PURE__ */ new Map();
       for (const project of projects || []) {
@@ -424,7 +457,7 @@ var require_sections = __commonJS({
           sessions: collect([...explicitIds, ...memberIds])
         };
       });
-      const workspaceRows = workspaces.map((workspace) => {
+      const workspaceRows = workspaces.filter((workspace) => !hiddenWs.has(workspace.workspaceId)).map((workspace) => {
         const claimedBy = claimsByWorkspaceId.get(workspace.workspaceId) || [];
         const allIds = workspaceSessionIds(workspace);
         const ids = claimedBy.length > 0 ? allIds.filter((id) => effectiveBindingOf(id) === null) : allIds.filter((id) => {
@@ -1005,6 +1038,7 @@ var {
 } = require_sections();
 var { createSearchPanel, PANEL_ID } = require_search_panel();
 var { mergeMembers, normalizeComparablePath: comparablePath, pruneWorkspaceFromManifest } = require_manifest();
+var SANDBOX_DIR_PATTERN = /^\d{8}-\d{6}-[a-z0-9]{4,8}$/i;
 var dictionaries = {
   zh: {
     projects: "\u9879\u76EE",
@@ -1215,6 +1249,84 @@ var dictionaries = {
     clearChatsFolder: "\u6E05\u9664\u9ED8\u8BA4\u6587\u4EF6\u5939",
     chatsFolderHint: "\u65B0\u5BF9\u8BDD\u4ECE\u8FD9\u91CC\u5F00\u59CB\u3002\u6CA1\u6709\u9ED8\u8BA4\u6587\u4EF6\u5939\u65F6\uFF0C\u70B9 + \u4F1A\u5148\u8BA9\u4F60\u9009\u4E00\u4E2A\u3002",
     chatsFolderIsWorkspace: "\u8FD9\u4E2A\u6587\u4EF6\u5939\u5DF2\u5C5E\u4E8E\u9879\u76EE\u6216\u6D3B\u8DC3\u6587\u4EF6\u5939\uFF0C\u65B0\u4F1A\u8BDD\u4F1A\u5F52\u5165\u300C\u9879\u76EE\u300D\u5217\u8868\uFF0C\u4E0D\u4F1A\u51FA\u73B0\u5728\u300C\u804A\u5929\u300D\u4E2D\u3002",
+    changeChatStorage: "\u66F4\u6539\u804A\u5929\u5B58\u50A8\u4F4D\u7F6E\u2026",
+    changeChatStorageShort: "\u66F4\u6539\u5B58\u50A8\u4F4D\u7F6E\u2026",
+    manageTempFiles: "\u7BA1\u7406\u4E34\u65F6\u6587\u4EF6\u2026",
+    switchToScratchMode: "\u5207\u56DE\u4E00\u804A\u4E00\u6C99\u76D2\uFF08\u9ED8\u8BA4\uFF09",
+    switchToFixedMode: "\u5207\u6362\u4E3A\u56FA\u5B9A\u5355\u76EE\u5F55\u6A21\u5F0F",
+    chatStorageRoot: "\u804A\u5929\u5B58\u50A8\u4F4D\u7F6E",
+    chatDefaultSandboxRoot: "\u9ED8\u8BA4\u9694\u79BB\u76EE\u5F55",
+    chatStorageTitle: "\u66F4\u6539\u804A\u5929\u5B58\u50A8\u4F4D\u7F6E",
+    chatStorageDescription: "\u4E3A\u804A\u5929\u6C99\u76D2\u9009\u62E9\u4E00\u4E2A\u72EC\u7ACB\u7A7A\u76EE\u5F55\uFF08\u53EF\u8FC1\u51FA C \u76D8\uFF09\u3002\u4E0D\u4F1A\u4FEE\u6539\u9879\u76EE\u76EE\u5F55\u6216\u5DE5\u4F5C\u533A\u3002",
+    chatStorageCurrent: "\u5F53\u524D\u4F4D\u7F6E",
+    chatStorageTarget: "\u76EE\u6807\u4F4D\u7F6E",
+    chatStoragePick: "\u9009\u62E9\u76EE\u6807\u76EE\u5F55\u2026",
+    chatStorageRepick: "\u91CD\u65B0\u9009\u62E9",
+    chatStorageUseSubfolder: "\u5728\u5176\u4E2D\u81EA\u52A8\u65B0\u5EFA dsh-chats \u7A7A\u76EE\u5F55\u5E76\u4F7F\u7528",
+    chatStorageNotEmpty: "\u76EE\u6807\u76EE\u5F55\u4E0D\u662F\u7A7A\u76EE\u5F55\u3002\u4E3A\u907F\u514D\u4E0E\u5DF2\u6709\u6587\u4EF6\u6DF7\u6DC6\u6216\u8BEF\u5220\uFF0C\u8BF7\u5728\u5176\u4E2D\u81EA\u52A8\u65B0\u5EFA\u72EC\u7ACB\u7684 dsh-chats \u7A7A\u76EE\u5F55\uFF0C\u6216\u91CD\u65B0\u9009\u62E9\u7A7A\u76EE\u5F55\u3002",
+    chatStorageSuggested: "\u5EFA\u8BAE\u8DEF\u5F84\uFF1A{path}",
+    chatStorageErrorOverlap: "\u76EE\u6807\u76EE\u5F55\u4E0E\u5DF2\u6CE8\u518C\u7684\u9879\u76EE\u6216\u5DE5\u4F5C\u533A\u76EE\u5F55\u91CD\u53E0\uFF0C\u4E0D\u80FD\u7528\u4F5C\u804A\u5929\u5B58\u50A8\u4F4D\u7F6E\u3002",
+    chatStorageErrorNested: "\u76EE\u6807\u76EE\u5F55\u4E0E\u5F53\u524D\u804A\u5929\u5B58\u50A8\u76EE\u5F55\u5B58\u5728\u7236\u5B50\u5D4C\u5957\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u72EC\u7ACB\u76EE\u5F55\u3002",
+    chatStorageErrorSame: "\u76EE\u6807\u76EE\u5F55\u4E0E\u5F53\u524D\u804A\u5929\u5B58\u50A8\u76EE\u5F55\u76F8\u540C\uFF0C\u65E0\u9700\u8FC1\u79FB\u3002",
+    chatStorageErrorInvalid: "\u76EE\u6807\u76EE\u5F55\u65E0\u6548\uFF1A{message}",
+    chatStoragePlanTitle: "\u8FC1\u79FB\u9884\u68C0",
+    chatStoragePlanActive: "\u6D3B\u8DC3\u6C99\u76D2\uFF1A{count} \u4E2A\uFF08{size}\uFF09",
+    chatStoragePlanArchived: "\u5DF2\u5F52\u6863\u6C99\u76D2\uFF1A{count} \u4E2A\uFF08{size}\uFF09",
+    chatStoragePlanCaches: "\u4F9D\u8D56\u7F13\u5B58\u76EE\u5F55\uFF1A\u7EA6 {size}",
+    chatStoragePlanSkipped: "\u5C06\u5B89\u5168\u8DF3\u8FC7\uFF1A{running} \u4E2A\u8FD0\u884C\u4E2D \xB7 {noTurn} \u4E2A\u65E0\u5DF2\u5B8C\u6210\u56DE\u5408",
+    chatStorageOptMigrateActive: "\u4E00\u5E76\u5C06 {count} \u4E2A\u6D3B\u8DC3\u804A\u5929\u7684\u6C99\u76D2\u4E0E\u4F1A\u8BDD\u8FC1\u81F3\u65B0\u4F4D\u7F6E\uFF08\u91CA\u653E {size}\uFF09",
+    chatStorageOptSkipCaches: "\u642C\u8FC1\u65F6\u8DF3\u8FC7\u4F9D\u8D56\u7F13\u5B58\u76EE\u5F55\uFF08node_modules / .venv / __pycache__\uFF0C\u7EA6 {size}\uFF09",
+    chatStorageOptCleanupArchived: "\u540C\u65F6\u6E05\u7406 {count} \u4E2A\u5DF2\u5F52\u6863\u804A\u5929\u7684\u4E34\u65F6\u6587\u4EF6\uFF08\u91CA\u653E {size}\uFF0C\u4E0D\u5220\u5BF9\u8BDD\u5386\u53F2\uFF09",
+    chatStorageConfirm: "\u5F00\u59CB\u8FC1\u79FB",
+    chatStorageMigrating: "\u6B63\u5728\u8FC1\u79FB\u2026",
+    chatStorageDoneTitle: "\u5B58\u50A8\u4F4D\u7F6E\u5DF2\u66F4\u65B0",
+    chatStorageDoneSummary: "\u5DF2\u8FC1\u79FB {active} \u4E2A\u6D3B\u8DC3\u6C99\u76D2\u3001{archived} \u4E2A\u5DF2\u5F52\u6863\u6C99\u76D2\uFF0C\u6E05\u7406 {cleaned} \u4E2A\uFF0C\u91CA\u653E {freed}\u3002",
+    chatStorageDoneSkipped: "\u8DF3\u8FC7 {count} \u4E2A\u4F1A\u8BDD\uFF08\u4FDD\u7559\u5728\u539F\u5904\uFF09\u3002",
+    chatStorageDoneFailed: "\u6709 {count} \u4E2A\u6C99\u76D2\u8FC1\u79FB\u5931\u8D25\uFF0C\u5DF2\u4FDD\u7559\u539F\u76EE\u5F55\u3002",
+    graduate: "\u5347\u683C\u5230\u9879\u76EE\u2026",
+    graduateTitle: "\u5347\u683C\u5230\u9879\u76EE",
+    graduateDescription: "\u5C06\u6B64\u804A\u5929\u7684\u5386\u53F2\u8BB0\u5F55\u4E0E\u52FE\u9009\u7684\u6C99\u76D2\u4EA7\u7269\u4E00\u5E76\u843D\u5165\u76EE\u6807\u9879\u76EE\u53EF\u5199\u76EE\u5F55\u3002",
+    graduateTargetProject: "\u76EE\u6807\u9879\u76EE",
+    graduateNoProjects: "\u8FD8\u6CA1\u6709\u9879\u76EE",
+    graduateNewProject: "+ \u65B0\u5EFA\u9879\u76EE\u5E76\u8FC1\u5165\u2026",
+    graduateTargetFolder: "\u4EA7\u7269\u843D\u70B9\u76EE\u5F55",
+    graduateSubdirLabel: "\u53EF\u9009\u76EE\u6807\u5B50\u76EE\u5F55",
+    graduateSubdirPlaceholder: "\u4F8B\u5982 scripts/ \u6216 docs/drafts/",
+    graduateAllReadonlyNotice: "\u8BE5\u9879\u76EE\u6682\u65E0\u53EF\u5199\u76EE\u5F55\uFF0C\u53EF\u4EC5\u8FC1\u79FB\u5BF9\u8BDD\u6216\u5148\u8C03\u6574\u9879\u76EE\u6743\u9650\u3002",
+    graduateChatPresetNotice: "\u8BE5\u5BF9\u8BDD\u5F53\u524D\u4E3A\u300C\u804A\u5929\u6A21\u5F0F\u300D\uFF0C\u5347\u683C\u5230\u9879\u76EE\u540E\u5C06\u81EA\u52A8\u5207\u6362\u4E3A\u300C\u6807\u51C6\u6A21\u5F0F\u300D\u4EE5\u542F\u7528\u9879\u76EE\u6587\u4EF6\u3001\u7EC8\u7AEF\u4E0E\u6280\u80FD\u3002",
+    graduateFilesTitle: "\u6C99\u76D2\u4EA7\u7269\uFF08{selected} / {total}\uFF09",
+    graduateFilesTruncated: "\u6587\u4EF6\u8F83\u591A\uFF0C\u5DF2\u622A\u65AD\u5C55\u793A\u524D\u90E8\u5206\u3002",
+    graduateNoiseToggle: "\u5DF2\u6298\u53E0\u5E38\u89C1\u7F13\u5B58\u76EE\u5F55\uFF08{count} \u4E2A\uFF0C{size}\uFF09",
+    graduateConflictBadge: "\u51B2\u7A81 \u2192 {next}",
+    graduateConflictStrategy: "\u540C\u540D\u6587\u4EF6\u51B2\u7A81\u5904\u7406",
+    graduateConflictRename: "\u81EA\u52A8\u91CD\u547D\u540D\u4FDD\u7559\u526F\u672C\uFF08\u63A8\u8350\uFF09",
+    graduateConflictSkip: "\u8DF3\u8FC7\u51B2\u7A81\u6587\u4EF6",
+    graduateFileAction: "\u539F\u6C99\u76D2\u4EA7\u7269\u5904\u7406",
+    graduateActionMove: "\u79FB\u52A8\u4EA7\u7269\u5E76\u6E05\u7406\u539F\u6C99\u76D2\uFF08\u63A8\u8350\uFF09",
+    graduateActionCopy: "\u590D\u5236\u4EA7\u7269\uFF08\u4FDD\u7559\u539F\u6C99\u76D2\u5907\u4EFD\uFF09",
+    graduateDialogueOnly: "\u5F53\u524D\u6C99\u76D2\u65E0\u4EA7\u51FA\u6587\u4EF6\uFF0C\u5C06\u76F4\u63A5\u8FC1\u79FB\u5BF9\u8BDD\u5E76\u7ED1\u5B9A\u5230\u9879\u76EE\u3002",
+    graduateConfirm: "\u5347\u683C\u5E76\u8FC1\u5165\u9879\u76EE",
+    graduateConfirmDialogue: "\u4EC5\u8FC1\u79FB\u5BF9\u8BDD",
+    graduateConfirming: "\u6B63\u5728\u5347\u683C\u2026",
+    graduateDoneTitle: "\u5DF2\u5347\u683C\u5230\u9879\u76EE",
+    graduateDoneSummary: "\u5DF2\u590D\u5236 {copied} \u4E2A\u6587\u4EF6\uFF08\u8DF3\u8FC7 {skipped} \u4E2A\u51B2\u7A81\uFF09\uFF0C\u65B0\u4F1A\u8BDD\u5DF2\u7ED1\u5B9A\u81F3\u76EE\u6807\u9879\u76EE\u3002",
+    graduateDoneCleaned: "\u539F\u6C99\u76D2\u76EE\u5F55\u5DF2\u6E05\u7406\u3002",
+    graduateDoneKept: "\u5DF2\u4FDD\u7559\u539F\u6C99\u76D2\u5907\u4EFD\uFF1B\u65B0\u4F1A\u8BDD\u9996\u8F6E\u4F1A\u81EA\u52A8\u6CE8\u5165\u8DEF\u5F84\u8FC1\u5F99\u6CE8\u8BB0\u3002",
+    graduateOpenSession: "\u7ACB\u5373\u6253\u5F00\u9879\u76EE\u4F1A\u8BDD",
+    tempTitle: "\u7BA1\u7406\u4E34\u65F6\u6587\u4EF6",
+    tempDescription: "\u67E5\u770B\u5E76\u6E05\u7406 Loom \u6258\u7BA1\u7684\u804A\u5929\u6C99\u76D2\u4E34\u65F6\u4EA7\u7269\u3002",
+    tempSummary: "{count} \u4E2A\u6258\u7BA1\u6C99\u76D2 \xB7 \u5171\u5360\u7528 {size}",
+    tempSystemDriveTip: "\u63D0\u793A\uFF1A\u5F53\u524D\u804A\u5929\u5B58\u50A8\u4F4D\u4E8E\u7CFB\u7EDF\u76D8\u4E14\u5DF2\u8D85\u8FC7 100 MB\uFF0C\u5EFA\u8BAE\u8FC1\u81F3\u5176\u4ED6\u78C1\u76D8\u3002",
+    tempEmpty: "\u5F53\u524D\u6CA1\u6709\u5305\u542B\u4E34\u65F6\u4EA7\u7269\u7684\u6258\u7BA1\u6C99\u76D2\u3002",
+    tempStatusActive: "\u6D3B\u8DC3",
+    tempStatusArchived: "\u5DF2\u5F52\u6863",
+    tempStatusGraduated: "\u5DF2\u5347\u683C",
+    tempFileCount: "{count} \u4E2A\u6587\u4EF6 \xB7 {size}",
+    tempCleanRow: "\u6E05\u7406\u4EA7\u7269",
+    tempCleanArchived: "\u6E05\u7406\u6240\u6709\u5DF2\u5F52\u6863\u804A\u5929\u7684\u4E34\u65F6\u6587\u4EF6",
+    tempCleanDone: "\u5DF2\u6E05\u7406 {count} \u4E2A\u6C99\u76D2\uFF0C\u91CA\u653E {size}\u3002",
+    tempSafetyNote: "\u6E05\u7406\u4EC5\u5220\u9664\u6C99\u76D2\u78C1\u76D8\u4E2D\u7684\u4E34\u65F6\u4EA7\u7269\u6587\u4EF6\uFF0C\u7EDD\u4E0D\u4F1A\u5220\u9664 DSH \u5BF9\u8BDD\u5386\u53F2\u8BB0\u5F55\u3002",
+    tempLoading: "\u6B63\u5728\u626B\u63CF\u6258\u7BA1\u6C99\u76D2\u2026",
     migrate: "\u8FC1\u79FB\u5230\u5176\u4ED6\u6587\u4EF6\u5939",
     migrateTitle: "\u8FC1\u79FB\u5BF9\u8BDD",
     migrateTarget: "\u76EE\u6807\u6587\u4EF6\u5939",
@@ -1480,6 +1592,84 @@ var dictionaries = {
     clearChatsFolder: "Clear default folder",
     chatsFolderHint: "New chats start here. With no default folder, + asks you to pick one first.",
     chatsFolderIsWorkspace: "This folder already belongs to a project or active folder, so new chats appear under Projects rather than Chats.",
+    changeChatStorage: "Change chat storage location\u2026",
+    changeChatStorageShort: "Change location\u2026",
+    manageTempFiles: "Manage temporary files\u2026",
+    switchToScratchMode: "Switch to per-chat scratchpad (default)",
+    switchToFixedMode: "Switch to fixed single folder",
+    chatStorageRoot: "Chat storage root",
+    chatDefaultSandboxRoot: "Default isolated directory",
+    chatStorageTitle: "Change chat storage location",
+    chatStorageDescription: "Choose an empty isolated directory for chat sandboxes (e.g. off the system drive). Project folders are never modified.",
+    chatStorageCurrent: "Current location",
+    chatStorageTarget: "Target location",
+    chatStoragePick: "Choose target folder\u2026",
+    chatStorageRepick: "Choose another",
+    chatStorageUseSubfolder: "Create empty dsh-chats subfolder and use it",
+    chatStorageNotEmpty: "This folder is not empty. To avoid mixing with existing files or deleting user data, create an empty dsh-chats subfolder inside it or pick another empty folder.",
+    chatStorageSuggested: "Suggested path: {path}",
+    chatStorageErrorOverlap: "The target folder overlaps a registered project or workspace and cannot be used for chat storage.",
+    chatStorageErrorNested: "The target folder is nested with the current chat storage root. Pick a separate folder.",
+    chatStorageErrorSame: "The target folder is already the current chat storage root.",
+    chatStorageErrorInvalid: "Invalid target folder: {message}",
+    chatStoragePlanTitle: "Migration preview",
+    chatStoragePlanActive: "Active sandboxes: {count} ({size})",
+    chatStoragePlanArchived: "Archived sandboxes: {count} ({size})",
+    chatStoragePlanCaches: "Cache directories: ~{size}",
+    chatStoragePlanSkipped: "Will safely skip: {running} running \xB7 {noTurn} with no completed turn",
+    chatStorageOptMigrateActive: "Also move {count} active chat sandboxes and sessions ({size})",
+    chatStorageOptSkipCaches: "Skip cache directories during copy (node_modules / .venv / __pycache__, ~{size})",
+    chatStorageOptCleanupArchived: "Also clean temporary files for {count} archived chats ({size}; keeps history)",
+    chatStorageConfirm: "Start migration",
+    chatStorageMigrating: "Migrating\u2026",
+    chatStorageDoneTitle: "Storage location updated",
+    chatStorageDoneSummary: "Migrated {active} active, {archived} archived, cleaned {cleaned}, freed {freed}.",
+    chatStorageDoneSkipped: "Skipped {count} sessions (kept in place).",
+    chatStorageDoneFailed: "{count} sandboxes failed to migrate; source directories were kept.",
+    graduate: "Graduate to project\u2026",
+    graduateTitle: "Graduate to project",
+    graduateDescription: "Move this chat history and selected scratchpad files into a writable folder of a project.",
+    graduateTargetProject: "Target project",
+    graduateNoProjects: "No projects yet",
+    graduateNewProject: "+ New project & graduate\u2026",
+    graduateTargetFolder: "Target folder",
+    graduateSubdirLabel: "Optional target subfolder",
+    graduateSubdirPlaceholder: "e.g. scripts/ or docs/drafts/",
+    graduateAllReadonlyNotice: "This project has no writable folder yet. You can graduate the conversation only or adjust folder roles first.",
+    graduateChatPresetNotice: "This session uses Chat mode. Graduating to a project will switch the new session to Standard mode so project files, terminal, and skills are available.",
+    graduateFilesTitle: "Scratchpad files ({selected} / {total})",
+    graduateFilesTruncated: "Many files found; showing a bounded preview.",
+    graduateNoiseToggle: "Folded cache directories ({count}, {size})",
+    graduateConflictBadge: "Conflict \u2192 {next}",
+    graduateConflictStrategy: "When a file name already exists",
+    graduateConflictRename: "Auto-rename copy (recommended)",
+    graduateConflictSkip: "Skip conflicting files",
+    graduateFileAction: "Original scratchpad files",
+    graduateActionMove: "Move files and clean old sandbox (recommended)",
+    graduateActionCopy: "Copy files (keep old sandbox backup)",
+    graduateDialogueOnly: "No output files in this sandbox. The conversation will be moved and bound to the project.",
+    graduateConfirm: "Graduate to project",
+    graduateConfirmDialogue: "Move conversation only",
+    graduateConfirming: "Graduating\u2026",
+    graduateDoneTitle: "Graduated to project",
+    graduateDoneSummary: "Copied {copied} files ({skipped} conflicts skipped) and bound the new session to the project.",
+    graduateDoneCleaned: "Original sandbox directory cleaned up.",
+    graduateDoneKept: "Original sandbox backup kept; turn 1 of the new session notes the migrated paths.",
+    graduateOpenSession: "Open project session",
+    tempTitle: "Manage temporary files",
+    tempDescription: "Review and clean temporary artifacts inside Loom-managed chat sandboxes.",
+    tempSummary: "{count} managed sandboxes \xB7 {size} total",
+    tempSystemDriveTip: "Tip: chat storage is on the system drive and exceeds 100 MB. Consider moving it to another drive.",
+    tempEmpty: "No managed sandboxes currently contain temporary files.",
+    tempStatusActive: "Active",
+    tempStatusArchived: "Archived",
+    tempStatusGraduated: "Graduated",
+    tempFileCount: "{count} files \xB7 {size}",
+    tempCleanRow: "Clean files",
+    tempCleanArchived: "Clean all archived chat temp files",
+    tempCleanDone: "Cleaned {count} sandboxes, freed {size}.",
+    tempSafetyNote: "Cleanup deletes temporary sandbox files on disk only and never removes DSH conversation history.",
+    tempLoading: "Scanning managed sandboxes\u2026",
     migrate: "Move to another folder",
     migrateTitle: "Move conversation",
     migrateTarget: "Target folder",
@@ -2839,7 +3029,78 @@ var STYLES = `
 .loom-crumb + .loom-crumb::before { content: '\u203A'; margin-right: 4px; opacity: 0.6; }
 .loom-crumb:hover, .loom-folder-row:hover { background: var(--dsw-alias-interactive-bg-hover); }
 /* Long paths must not widen the dialog past the viewport. */
-.loom-plan-list .loom-folder-row, .loom-crumb { overflow-wrap: anywhere; }`;
+.loom-plan-list .loom-folder-row, .loom-crumb { overflow-wrap: anywhere; }
+.loom-chat-empty-link {
+  align-self: flex-start;
+  appearance: none; border: none; background: transparent; padding: 2px 0;
+  color: var(--dsw-alias-state-business-primary);
+  font: inherit; font-size: 12px; line-height: 18px; cursor: pointer;
+}
+.loom-chat-empty-link:hover { text-decoration: underline; }
+.loom-storage-box {
+  display: flex; flex-direction: column; gap: 12px;
+}
+.loom-storage-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.loom-storage-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px; line-height: 17px;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+.loom-check-list {
+  display: flex; flex-direction: column; gap: 6px;
+}
+.loom-check-row {
+  display: flex; align-items: flex-start; gap: 8px;
+  font-size: 12.5px; line-height: 18px;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+}
+.loom-graduate-select-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.loom-graduate-select-row select { flex: 1 1 200px; min-width: 0; }
+.loom-graduate-files {
+  display: flex; flex-direction: column;
+  max-height: 220px; overflow-y: auto;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: 10px;
+}
+.loom-graduate-file {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 10px;
+  font-size: 12px; line-height: 18px;
+  cursor: pointer;
+}
+.loom-graduate-file + .loom-graduate-file { border-top: 0.5px solid var(--dsw-alias-border-l3); }
+.loom-graduate-file-name {
+  flex: 1 1 auto; min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.loom-graduate-file-size {
+  flex: none;
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.loom-temp-summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 45%, var(--dsw-alias-bg-base));
+}
+.loom-safety-note {
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 40%, var(--dsw-alias-bg-base));
+  font-size: 12px; line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}`;
 function installStyles() {
   const id = "loom-styles";
   if (typeof document === "undefined") return () => {
@@ -2884,6 +3145,13 @@ function createBridge(ctx) {
     planMigration: (sessionId, targetWorkspaceId) => call("planMigration", { sessionId, targetWorkspaceId }),
     migrateSession: (sessionId, targetWorkspaceId) => call("migrateSession", { sessionId, targetWorkspaceId }),
     searchSessions: (request, signal) => call("searchSessions", request, signal),
+    createChatSandbox: (payload) => call("createChatSandbox", payload ?? {}),
+    listChatSandboxes: (payload) => call("listChatSandboxes", payload ?? {}),
+    planChatStorageMigration: (payload) => call("planChatStorageMigration", payload ?? {}),
+    migrateChatStorage: (payload) => call("migrateChatStorage", payload ?? {}),
+    planChatGraduation: (payload) => call("planChatGraduation", payload ?? {}),
+    graduateChatToProject: (payload) => call("graduateChatToProject", payload ?? {}),
+    cleanupChatSandboxes: (payload) => call("cleanupChatSandboxes", payload ?? {}),
     report: (event) => call("report", event)
   };
 }
@@ -4005,6 +4273,68 @@ function groupSessionsByWeft(sessions, now = Date.now()) {
   }
   return groups.filter((group) => group.items.length > 0);
 }
+function formatBytes(bytes) {
+  const n = typeof bytes === "number" && Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+function findReusableBlankSandbox(sessionState, snapshot, sandboxInfo) {
+  const byId = sessionState && sessionState.byId || {};
+  const archived = new Set(snapshot && snapshot.archivedSessionIds || []);
+  const workspaces = Array.isArray(snapshot?.items) ? snapshot.items : [];
+  const attachedSessionIds = /* @__PURE__ */ new Set();
+  for (const ws of workspaces) {
+    if (!Array.isArray(ws?.sessionIds)) continue;
+    for (const id of ws.sessionIds) {
+      if (typeof id === "string" && id.length > 0) attachedSessionIds.add(id);
+    }
+  }
+  const entries = Array.isArray(sandboxInfo?.sandboxes) ? sandboxInfo.sandboxes : [];
+  const bySessionId = /* @__PURE__ */ new Set();
+  const pathSet = /* @__PURE__ */ new Set();
+  for (const entry of entries) {
+    if (entry?.status === "graduated") continue;
+    if (typeof entry?.sessionId === "string" && entry.sessionId.length > 0) {
+      bySessionId.add(entry.sessionId);
+    }
+    if (typeof entry?.path === "string" && entry.path.length > 0) {
+      pathSet.add(comparablePath(entry.path));
+    }
+  }
+  for (const summary of Object.values(byId)) {
+    if (!summary || summary.blank !== true || archived.has(summary.id)) continue;
+    if (!attachedSessionIds.has(summary.id)) continue;
+    if (bySessionId.has(summary.id)) return summary.id;
+    if (typeof summary.cwd === "string" && summary.cwd.length > 0 && pathSet.has(comparablePath(summary.cwd))) {
+      return summary.id;
+    }
+  }
+  return void 0;
+}
+function summarizeNoiseDirs(noiseSummary) {
+  if (!noiseSummary) return { count: 0, bytes: 0, entries: [] };
+  if (Array.isArray(noiseSummary)) {
+    const entries = noiseSummary.map((item) => ({
+      name: item?.name || "",
+      fileCount: typeof item?.fileCount === "number" ? item.fileCount : 0,
+      bytes: typeof item?.bytes === "number" ? item.bytes : 0
+    }));
+    const bytes = entries.reduce((sum, item) => sum + item.bytes, 0);
+    return { count: entries.length, bytes, entries };
+  }
+  if (typeof noiseSummary === "object") {
+    const entries = Object.entries(noiseSummary).filter(([, value]) => value && typeof value === "object").map(([name2, value]) => ({
+      name: name2,
+      fileCount: typeof value.fileCount === "number" ? value.fileCount : 0,
+      bytes: typeof value.bytes === "number" ? value.bytes : 0
+    }));
+    const bytes = entries.reduce((sum, item) => sum + item.bytes, 0);
+    return { count: entries.length, bytes, entries };
+  }
+  return { count: 0, bytes: 0, entries: [] };
+}
 function SessionRow({
   summary,
   current,
@@ -4024,11 +4354,14 @@ function SessionRow({
   onFork,
   onArchive,
   onMigrate,
+  onGraduate,
   onTogglePin,
   onAssignProject,
   t
 }) {
-  const title = summary.displayTitle || t("untitled");
+  const rawTitle = summary.displayTitle || "";
+  const isSandboxFallbackTitle = (summary.blank === true || !summary.title) && (rawTitle.length === 0 || SANDBOX_DIR_PATTERN.test(rawTitle.trim()));
+  const title = isSandboxFallbackTitle ? t("newChat") : rawTitle || t("untitled");
   const settled = summary.blank !== true;
   const [menuOpen, setMenuOpen] = React.useState(false);
   const items = [
@@ -4036,7 +4369,8 @@ function SessionRow({
     { id: "rename", label: t("rename"), icon: h(IconEditOutlineRegular, null) },
     { id: "fork", label: t("fork"), icon: h(IconBranchOutlineRegular, null) },
     ...onAssignProject ? [{ id: "assign", label: t("assignProject"), icon: h(IconLayersOutlineRegular, { size: 16 }) }] : [],
-    // "Move to another workspace" is a COPY plus an archive, never a rewrite:
+    ...onGraduate ? [{ id: "graduate", label: t("graduate"), icon: h(IconLayersOutlineRegular, { size: 16 }) }] : [],
+    // "Move to another folder" is a COPY plus an archive, never a rewrite:
     // DSH stores a session's directory in an immutable header. The dialog
     // states that before anything happens — see `MigrateModal`.
     { id: "migrate", label: t("migrate"), icon: h(IconShareOutlineRegular, { size: 16 }) },
@@ -4114,6 +4448,7 @@ function SessionRow({
           if (id === "rename") onRename(summary.id, title);
           if (id === "fork") onFork(summary.id);
           if (id === "assign" && onAssignProject) onAssignProject(summary.id, title);
+          if (id === "graduate" && onGraduate) onGraduate(summary.id, title);
           if (id === "migrate") onMigrate(summary.id, title);
           if (id === "archive") onArchive(summary.id);
         }
@@ -4448,6 +4783,7 @@ function LoomSidebar({
   manifestReady = true,
   bindScrollerRef,
   jumpRequest,
+  hiddenWorkspaceIds,
   onOpenSession,
   onStartSession,
   onNewProject,
@@ -4461,13 +4797,21 @@ function LoomSidebar({
   onForkSession,
   onArchiveSession,
   onMigrateSession,
+  onGraduateSession,
   onTogglePin,
   onAssignProject,
   onRenameWorkspace,
   onDeleteWorkspace,
   chatsCwd,
+  chatMode = "scratch",
+  chatRootPath,
   onNewChat,
   onSetChatsCwd,
+  onChangeChatStorage,
+  onManageTempFiles,
+  onToggleChatMode,
+  sandboxSessionIds,
+  sandboxPaths,
   onAdvancedSearch,
   searchEntryLabel
 }) {
@@ -4509,8 +4853,8 @@ function LoomSidebar({
     return () => clearTimeout(timer);
   }, [jumpRequest, setActiveTab]);
   const derived = React.useMemo(
-    () => deriveSections({ projects, snapshot, sessionState, sessionBindings, panelActive }),
-    [projects, snapshot, sessionState, sessionBindings, panelActive]
+    () => deriveSections({ projects, snapshot, sessionState, sessionBindings, panelActive, hiddenWorkspaceIds }),
+    [projects, snapshot, sessionState, sessionBindings, panelActive, hiddenWorkspaceIds]
   );
   const pinnedIds = React.useMemo(
     () => new Set(snapshot && snapshot.pinnedSessionIds || []),
@@ -4726,17 +5070,29 @@ function LoomSidebar({
       h("button", {
         type: "button",
         className: "loom-icon-btn",
-        title: chatsCwd === void 0 ? t("newChat") : `${t("newChat")} \u2014 ${chatsCwd}`,
+        title: chatMode === "fixed" && chatsCwd !== void 0 ? `${t("newChat")} \u2014 ${chatsCwd}` : t("newChat"),
         "aria-label": t("newChat"),
         onClick: () => onNewChat()
       }, h(IconPlusOutlineRegular, { size: 15 })),
       h(RowMenu, {
         label: t("chatsFolder"),
         items: [
-          { id: "set", label: t("setChatsFolder"), icon: h(IconEditOutlineRegular, null) },
-          ...chatsCwd === void 0 ? [] : [{ id: "clear", label: t("clearChatsFolder"), icon: h(IconTrashOutlineRegular, null), danger: true }]
+          { id: "changeStorage", label: t("changeChatStorage"), icon: h(IconFolderCloseRegular, { size: 16 }) },
+          { id: "manageTemp", label: t("manageTempFiles"), icon: h(IconTrashOutlineRegular, { size: 16 }) },
+          {
+            id: "toggleMode",
+            label: t(chatMode === "fixed" ? "switchToScratchMode" : "switchToFixedMode"),
+            icon: h(IconSlidersTwoOutlineRegular, { size: 16 })
+          },
+          ...chatMode === "fixed" ? [
+            { id: "set", label: t("setChatsFolder"), icon: h(IconEditOutlineRegular, null) },
+            ...chatsCwd === void 0 ? [] : [{ id: "clear", label: t("clearChatsFolder"), icon: h(IconTrashOutlineRegular, null), danger: true }]
+          ] : []
         ],
         onSelect: (id) => {
+          if (id === "changeStorage" && onChangeChatStorage) onChangeChatStorage();
+          if (id === "manageTemp" && onManageTempFiles) onManageTempFiles();
+          if (id === "toggleMode" && onToggleChatMode) onToggleChatMode();
           if (id === "set") onSetChatsCwd("pick");
           if (id === "clear") onSetChatsCwd("clear");
         }
@@ -4818,6 +5174,7 @@ function LoomSidebar({
             const isLinked = hoverActive && summary.projectId === hoveredRecentProject;
             const isSoftDim = hoverActive && summary.projectId !== hoveredRecentProject;
             const filterTarget = summary.projectId || "__other__";
+            const isSandbox = sandboxSessionIds && sandboxSessionIds.has(summary.id) || sandboxPaths && typeof summary.cwd === "string" && sandboxPaths.has(comparablePath(summary.cwd));
             return h(SessionRow, {
               key: summary.id,
               summary,
@@ -4837,6 +5194,7 @@ function LoomSidebar({
               onFork: onForkSession,
               onArchive: onArchiveSession,
               onMigrate: onMigrateSession,
+              onGraduate: isSandbox ? onGraduateSession : void 0,
               onTogglePin,
               onAssignProject,
               t
@@ -4912,15 +5270,17 @@ function LoomSidebar({
       );
     }
     if (chatSessions.length === 0) {
+      const storageLabel = chatMode === "fixed" ? chatsCwd === void 0 ? t("chatsFolderHint") : `${t("chatsFolder")}\uFF1A${chatsCwd}` : `${t("chatStorageRoot")}\uFF1A${chatsCwd || chatRootPath || t("chatDefaultSandboxRoot")}`;
       return h(
         "div",
         { className: "loom-chat-empty" },
         h("div", null, t("noChats")),
-        h(
-          "div",
-          { className: "loom-chat-empty-path" },
-          chatsCwd === void 0 ? t("chatsFolderHint") : `${t("chatsFolder")}\uFF1A${chatsCwd}`
-        )
+        h("div", { className: "loom-chat-empty-path" }, storageLabel),
+        onChangeChatStorage && h("button", {
+          type: "button",
+          className: "loom-chat-empty-link",
+          onClick: onChangeChatStorage
+        }, t("changeChatStorageShort"))
       );
     }
     const chatWeftGroups = groupSessionsByWeft(chatSessions);
@@ -4941,6 +5301,7 @@ function LoomSidebar({
           onFork: onForkSession,
           onArchive: onArchiveSession,
           onMigrate: onMigrateSession,
+          onGraduate: onGraduateSession,
           onTogglePin,
           onAssignProject,
           t
@@ -5316,6 +5677,735 @@ function ManageFoldersModal({
     )
   );
 }
+function ChatStorageModal({
+  currentRoot = "",
+  defaultRoot = "",
+  open = true,
+  onPickFolder,
+  bridge,
+  t,
+  onMigrated,
+  onClose
+}) {
+  const [targetRoot, setTargetRoot] = React.useState("");
+  const [createSubfolder, setCreateSubfolder] = React.useState(false);
+  const [plan, setPlan] = React.useState(void 0);
+  const [busy, setBusy] = React.useState(false);
+  const [migrating, setMigrating] = React.useState(false);
+  const [error, setError] = React.useState("");
+  const [result, setResult] = React.useState(void 0);
+  const [migrateActive, setMigrateActive] = React.useState(true);
+  const [skipCaches, setSkipCaches] = React.useState(true);
+  const [cleanupArchived, setCleanupArchived] = React.useState(false);
+  const runPlan = React.useCallback(async (root, withSub) => {
+    setBusy(true);
+    setError("");
+    setPlan(void 0);
+    try {
+      const value = await bridge.planChatStorageMigration({ targetRoot: root, createSubfolder: withSub });
+      setPlan(value);
+      setCreateSubfolder(withSub);
+    } catch (cause) {
+      setError(String(cause?.message ?? cause));
+    } finally {
+      setBusy(false);
+    }
+  }, [bridge]);
+  const handlePick = async () => {
+    if (typeof onPickFolder !== "function" || busy || migrating) return;
+    setError("");
+    try {
+      const picked = await onPickFolder();
+      if (!picked || picked.cancelled === true) return;
+      if (picked.unavailable === true) {
+        setError(t("pickFolderUnavailable"));
+        return;
+      }
+      if (typeof picked.path !== "string" || picked.path.trim().length === 0) return;
+      const next = picked.path.trim();
+      setTargetRoot(next);
+      setResult(void 0);
+      await runPlan(next, false);
+    } catch (cause) {
+      setError(String(cause?.message ?? cause));
+    }
+  };
+  const confirm = async () => {
+    if (plan?.valid !== true || migrating) return;
+    setMigrating(true);
+    setError("");
+    try {
+      const res = await bridge.migrateChatStorage({
+        targetRoot,
+        createSubfolder,
+        migrateActive,
+        skipCaches,
+        cleanupArchived
+      });
+      setResult(res);
+      if (typeof onMigrated === "function") await onMigrated(res);
+    } catch (cause) {
+      setError(String(cause?.message ?? cause));
+    } finally {
+      setMigrating(false);
+    }
+  };
+  const invalidReason = () => {
+    if (!plan || plan.valid !== false) return "";
+    if (plan.code === "overlaps-workspace") return t("chatStorageErrorOverlap");
+    if (plan.code === "nested-root") return t("chatStorageErrorNested");
+    if (plan.code === "same-root") return t("chatStorageErrorSame");
+    if (plan.code === "not-empty") return t("chatStorageNotEmpty");
+    return interpolate(t("chatStorageErrorInvalid"), { message: plan.message || plan.code || "" });
+  };
+  return h(
+    Modal,
+    {
+      open,
+      onClose: open && !migrating ? onClose : () => {
+      },
+      title: result ? t("chatStorageDoneTitle") : t("chatStorageTitle"),
+      description: result ? void 0 : t("chatStorageDescription"),
+      closeLabel: t("close"),
+      className: "loom-editor",
+      footer: result ? h(Button, { variant: "primary", onClick: onClose }, t("close")) : h(
+        React.Fragment,
+        null,
+        h(Button, { variant: "outline", disabled: migrating, onClick: onClose }, t("cancel")),
+        h(Button, {
+          variant: "primary",
+          disabled: plan?.valid !== true || busy || migrating,
+          onClick: () => {
+            void confirm();
+          }
+        }, migrating ? t("chatStorageMigrating") : t("chatStorageConfirm"))
+      )
+    },
+    result ? h(
+      "div",
+      { className: "loom-storage-box" },
+      h("div", null, interpolate(t("chatStorageDoneSummary"), {
+        active: result.migratedActive ?? 0,
+        archived: result.migratedArchived ?? 0,
+        cleaned: result.cleanedArchived ?? 0,
+        freed: formatBytes(result.freedBytes ?? 0)
+      })),
+      result.targetRoot && h("div", { className: "loom-storage-path" }, result.targetRoot),
+      Array.isArray(result.skipped) && result.skipped.length > 0 && h("div", { className: "loom-muted" }, interpolate(t("chatStorageDoneSkipped"), { count: result.skipped.length })),
+      Array.isArray(result.failed) && result.failed.length > 0 && h("div", { className: "loom-warn" }, interpolate(t("chatStorageDoneFailed"), { count: result.failed.length }))
+    ) : h(
+      "div",
+      { className: "loom-storage-box" },
+      h(
+        "div",
+        { className: "loom-field" },
+        h("span", { className: "loom-field-label" }, t("chatStorageCurrent")),
+        h("div", { className: "loom-storage-path" }, currentRoot || defaultRoot || t("chatDefaultSandboxRoot"))
+      ),
+      h(
+        "div",
+        { className: "loom-field" },
+        h(
+          "div",
+          { className: "loom-storage-row" },
+          h("span", { className: "loom-field-label" }, t("chatStorageTarget")),
+          h(Button, {
+            variant: "outline",
+            size: "sm",
+            disabled: busy || migrating,
+            onClick: () => {
+              void handlePick();
+            }
+          }, t("chatStoragePick"))
+        ),
+        targetRoot && h("div", { className: "loom-storage-path" }, plan?.targetRoot || targetRoot)
+      ),
+      busy && h("div", { className: "loom-muted", role: "status" }, t("running")),
+      plan && plan.valid === false && plan.code === "not-empty" && plan.suggestedSubfolder && h(
+        "div",
+        { className: "loom-preflight-callout loom-preflight-callout-warn" },
+        h("div", null, t("chatStorageNotEmpty")),
+        h("div", { className: "loom-storage-path" }, interpolate(t("chatStorageSuggested"), { path: plan.suggestedSubfolder })),
+        h(
+          "div",
+          { className: "loom-organize-banner-actions", style: { marginTop: "8px" } },
+          h(Button, {
+            variant: "primary",
+            size: "sm",
+            disabled: busy,
+            onClick: () => {
+              void runPlan(targetRoot, true);
+            }
+          }, t("chatStorageUseSubfolder")),
+          h(Button, {
+            variant: "outline",
+            size: "sm",
+            disabled: busy,
+            onClick: () => {
+              void handlePick();
+            }
+          }, t("chatStorageRepick"))
+        )
+      ),
+      plan && plan.valid === false && !(plan.code === "not-empty" && plan.suggestedSubfolder) && h("div", { className: "loom-warn", role: "alert" }, invalidReason()),
+      plan && plan.valid === true && h(
+        "div",
+        { className: "loom-plan" },
+        h("div", { className: "loom-field-label" }, t("chatStoragePlanTitle")),
+        h(
+          "ul",
+          { className: "loom-plan-list" },
+          h("li", null, interpolate(t("chatStoragePlanActive"), {
+            count: plan.activeCount ?? 0,
+            size: formatBytes(plan.activeBytes ?? 0)
+          })),
+          h("li", null, interpolate(t("chatStoragePlanArchived"), {
+            count: plan.archivedCount ?? 0,
+            size: formatBytes(plan.archivedBytes ?? 0)
+          })),
+          plan.hasCaches && h("li", null, interpolate(t("chatStoragePlanCaches"), {
+            size: formatBytes(plan.cacheBytes ?? 0)
+          })),
+          ((plan.runningCount ?? 0) > 0 || (plan.noTurnCount ?? 0) > 0) && h("li", null, interpolate(t("chatStoragePlanSkipped"), {
+            running: plan.runningCount ?? 0,
+            noTurn: plan.noTurnCount ?? 0
+          }))
+        ),
+        h(
+          "div",
+          { className: "loom-check-list" },
+          (plan.activeCount ?? 0) > 0 && h(
+            "label",
+            { className: "loom-check-row" },
+            h("input", {
+              type: "checkbox",
+              checked: migrateActive,
+              onChange: (event) => setMigrateActive(event.target.checked)
+            }),
+            h("span", null, interpolate(t("chatStorageOptMigrateActive"), {
+              count: plan.activeCount ?? 0,
+              size: formatBytes(plan.activeBytes ?? 0)
+            }))
+          ),
+          plan.hasCaches && h(
+            "label",
+            { className: "loom-check-row" },
+            h("input", {
+              type: "checkbox",
+              checked: skipCaches,
+              onChange: (event) => setSkipCaches(event.target.checked)
+            }),
+            h("span", null, interpolate(t("chatStorageOptSkipCaches"), {
+              size: formatBytes(plan.cacheBytes ?? 0)
+            }))
+          ),
+          (plan.archivedCount ?? 0) > 0 && h(
+            "label",
+            { className: "loom-check-row" },
+            h("input", {
+              type: "checkbox",
+              checked: cleanupArchived,
+              onChange: (event) => setCleanupArchived(event.target.checked)
+            }),
+            h("span", null, interpolate(t("chatStorageOptCleanupArchived"), {
+              count: plan.archivedCount ?? 0,
+              size: formatBytes(plan.archivedBytes ?? 0)
+            }))
+          )
+        )
+      ),
+      error.length > 0 && h("div", { className: "loom-warn", role: "alert" }, error)
+    )
+  );
+}
+function GraduateChatModal({
+  sessionId,
+  sessionTitle,
+  projects = [],
+  snapshot,
+  selectedProjectId,
+  open = true,
+  bridge,
+  t,
+  onCreateProject,
+  onGraduated,
+  onOpenSession,
+  onClose
+}) {
+  const [targetProjectId, setTargetProjectId] = React.useState(
+    selectedProjectId || projects[0]?.id || ""
+  );
+  React.useEffect(() => {
+    if (selectedProjectId) setTargetProjectId(selectedProjectId);
+    else if (!targetProjectId && projects.length > 0) setTargetProjectId(projects[0].id);
+  }, [selectedProjectId, projects]);
+  const targetProject = React.useMemo(
+    () => (projects ?? []).find((item) => item.id === targetProjectId),
+    [projects, targetProjectId]
+  );
+  const wsById = React.useMemo(
+    () => new Map((snapshot?.items ?? []).map((ws) => [ws.workspaceId, ws])),
+    [snapshot]
+  );
+  const writableMembers = React.useMemo(
+    () => (targetProject?.members ?? []).filter((member) => member.role !== "readonly").map((member) => ({ member, ws: wsById.get(member.workspaceId) })).filter((entry) => entry.ws !== void 0),
+    [targetProject, wsById]
+  );
+  const isAllReadonly = targetProject !== void 0 && writableMembers.length === 0;
+  const preferredWritableId = React.useMemo(() => {
+    if (writableMembers.length === 0) {
+      return targetProject?.defaultWorkspaceId || targetProject?.members?.[0]?.workspaceId || "";
+    }
+    const def = writableMembers.find((entry) => entry.member.workspaceId === targetProject?.defaultWorkspaceId);
+    return (def ?? writableMembers[0]).member.workspaceId;
+  }, [writableMembers, targetProject]);
+  const [targetWorkspaceId, setTargetWorkspaceId] = React.useState(preferredWritableId);
+  React.useEffect(() => {
+    setTargetWorkspaceId((prev) => writableMembers.some((entry) => entry.member.workspaceId === prev) ? prev : preferredWritableId);
+  }, [writableMembers, preferredWritableId]);
+  const [targetSubdir, setTargetSubdir] = React.useState("");
+  const [plan, setPlan] = React.useState(void 0);
+  const [selectedFiles, setSelectedFiles] = React.useState(() => /* @__PURE__ */ new Set());
+  const [noiseOpen, setNoiseOpen] = React.useState(false);
+  const [conflictStrategy, setConflictStrategy] = React.useState("rename");
+  const [fileAction, setFileAction] = React.useState("move");
+  const [busy, setBusy] = React.useState(false);
+  const [submitting, setSubmitting] = React.useState(false);
+  const [error, setError] = React.useState("");
+  const [result, setResult] = React.useState(void 0);
+  React.useEffect(() => {
+    let live = true;
+    if (!sessionId || !targetProjectId || !targetWorkspaceId) {
+      setPlan(void 0);
+      return () => {
+        live = false;
+      };
+    }
+    setBusy(true);
+    setError("");
+    bridge.planChatGraduation({
+      sessionId,
+      targetProjectId,
+      targetWorkspaceId,
+      targetSubdir
+    }).then((value) => {
+      if (!live) return;
+      setPlan(value);
+      const files2 = Array.isArray(value?.files) ? value.files : [];
+      setSelectedFiles(new Set(files2.map((file) => file.relativePath ?? file.path).filter(Boolean)));
+    }).catch((cause) => {
+      if (live) setError(String(cause?.message ?? cause));
+    }).finally(() => {
+      if (live) setBusy(false);
+    });
+    return () => {
+      live = false;
+    };
+  }, [bridge, sessionId, targetProjectId, targetWorkspaceId, targetSubdir]);
+  const files = Array.isArray(plan?.files) ? plan.files : [];
+  const hasFiles = !isAllReadonly && files.length > 0;
+  const hasConflict = hasFiles && files.some((file) => file.conflict === true && selectedFiles.has(file.relativePath ?? file.path));
+  const noiseInfo = summarizeNoiseDirs(plan?.noiseSummary);
+  const toggleFile = (rel) => {
+    setSelectedFiles((current) => {
+      const next = new Set(current);
+      if (next.has(rel)) next.delete(rel);
+      else next.add(rel);
+      return next;
+    });
+  };
+  const confirm = async () => {
+    if (!targetProjectId || !targetWorkspaceId || submitting || plan?.subdirError) return;
+    setSubmitting(true);
+    setError("");
+    try {
+      const effectiveFileAction = isAllReadonly || files.length > 0 && selectedFiles.size === 0 ? "copy" : fileAction;
+      const res = await bridge.graduateChatToProject({
+        sessionId,
+        targetProjectId,
+        targetWorkspaceId,
+        targetSubdir: isAllReadonly ? "" : targetSubdir,
+        selectedFiles: isAllReadonly ? [] : [...selectedFiles],
+        conflictStrategy,
+        fileAction: effectiveFileAction
+      });
+      setResult(res);
+      if (typeof onGraduated === "function") await onGraduated(res);
+    } catch (cause) {
+      setError(String(cause?.message ?? cause));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+  return h(
+    Modal,
+    {
+      open,
+      onClose: open && !submitting ? onClose : () => {
+      },
+      title: result ? t("graduateDoneTitle") : t("graduateTitle"),
+      description: result ? void 0 : `${sessionTitle} \xB7 ${t("graduateDescription")}`,
+      closeLabel: t("close"),
+      className: "loom-editor",
+      footer: result ? h(
+        React.Fragment,
+        null,
+        h(Button, { variant: "outline", onClick: onClose }, t("close")),
+        h(Button, {
+          variant: "primary",
+          onClick: () => {
+            const nextId = result.newSessionId;
+            onClose();
+            if (onOpenSession && nextId) onOpenSession(nextId);
+          }
+        }, t("graduateOpenSession"))
+      ) : h(
+        React.Fragment,
+        null,
+        h(Button, { variant: "outline", disabled: submitting, onClick: onClose }, t("cancel")),
+        h(Button, {
+          variant: "primary",
+          disabled: !targetProjectId || !targetWorkspaceId || Boolean(plan?.subdirError) || busy || submitting,
+          onClick: () => {
+            void confirm();
+          }
+        }, submitting ? t("graduateConfirming") : isAllReadonly || files.length === 0 ? t("graduateConfirmDialogue") : t("graduateConfirm"))
+      )
+    },
+    result ? h(
+      "div",
+      { className: "loom-storage-box" },
+      h("div", null, interpolate(t("graduateDoneSummary"), {
+        copied: Array.isArray(result.copiedFiles) ? result.copiedFiles.length : result.copiedFiles ?? 0,
+        skipped: Array.isArray(result.skippedConflicts) ? result.skippedConflicts.length : result.skippedConflicts ?? 0
+      })),
+      h(
+        "div",
+        { className: "loom-muted" },
+        t(result.cleanedSandbox ? "graduateDoneCleaned" : "graduateDoneKept")
+      )
+    ) : h(
+      "div",
+      { className: "loom-storage-box" },
+      h(
+        "div",
+        { className: "loom-field" },
+        h("span", { className: "loom-field-label" }, t("graduateTargetProject")),
+        h(
+          "div",
+          { className: "loom-graduate-select-row" },
+          h(
+            "select",
+            {
+              className: "loom-input",
+              value: targetProjectId,
+              "aria-label": t("graduateTargetProject"),
+              onChange: (event) => setTargetProjectId(event.target.value)
+            },
+            projects.length === 0 ? h("option", { value: "" }, t("graduateNoProjects")) : projects.map((proj) => h("option", { key: proj.id, value: proj.id }, proj.title || proj.id))
+          ),
+          typeof onCreateProject === "function" && h(Button, {
+            variant: "outline",
+            size: "sm",
+            onClick: onCreateProject
+          }, t("graduateNewProject"))
+        )
+      ),
+      plan?.willUpgradePreset === true && h("div", { className: "loom-preflight-callout" }, t("graduateChatPresetNotice")),
+      targetProject && isAllReadonly ? h("div", { className: "loom-preflight-callout loom-preflight-callout-warn" }, t("graduateAllReadonlyNotice")) : targetProject && h(
+        React.Fragment,
+        null,
+        h(
+          "div",
+          { className: "loom-field" },
+          h("span", { className: "loom-field-label" }, t("graduateTargetFolder")),
+          h("select", {
+            className: "loom-input",
+            value: targetWorkspaceId,
+            "aria-label": t("graduateTargetFolder"),
+            onChange: (event) => setTargetWorkspaceId(event.target.value)
+          }, writableMembers.map(({ member, ws }) => h("option", {
+            key: member.workspaceId,
+            value: member.workspaceId
+          }, `${ws.title || ws.path} \u2014 ${ws.path}`)))
+        ),
+        h(
+          "div",
+          { className: "loom-field" },
+          h("label", { className: "loom-field-label", htmlFor: "loom-grad-subdir" }, t("graduateSubdirLabel")),
+          h(Input, {
+            id: "loom-grad-subdir",
+            className: "loom-input",
+            value: targetSubdir,
+            placeholder: t("graduateSubdirPlaceholder"),
+            "aria-label": t("graduateSubdirLabel"),
+            onChange: (event) => setTargetSubdir(event.target.value)
+          }),
+          plan?.subdirError && h("div", { className: "loom-warn", role: "alert" }, plan.subdirError)
+        )
+      ),
+      busy && h("div", { className: "loom-muted", role: "status" }, t("running")),
+      !isAllReadonly && plan && files.length === 0 && h("div", { className: "loom-muted" }, t("graduateDialogueOnly")),
+      hasFiles && h(
+        "div",
+        { className: "loom-field" },
+        h("div", { className: "loom-field-label" }, interpolate(t("graduateFilesTitle"), {
+          selected: selectedFiles.size,
+          total: files.length
+        })),
+        h(
+          "div",
+          { className: "loom-graduate-files" },
+          files.map((file) => {
+            const rel = file.relativePath ?? file.path;
+            const checked = selectedFiles.has(rel);
+            return h(
+              "label",
+              { key: rel, className: "loom-graduate-file" },
+              h("input", {
+                type: "checkbox",
+                checked,
+                onChange: () => toggleFile(rel)
+              }),
+              h("span", { className: "loom-graduate-file-name", title: rel }, rel),
+              file.conflict === true && h(
+                "span",
+                { className: "loom-manage-tag loom-manage-tag-warn" },
+                interpolate(t("graduateConflictBadge"), { next: file.renamedRelativePath || rel })
+              ),
+              h("span", { className: "loom-graduate-file-size" }, formatBytes(file.bytes ?? file.size ?? 0))
+            );
+          })
+        ),
+        plan?.truncated === true && h("div", { className: "loom-muted" }, t("graduateFilesTruncated")),
+        noiseInfo.count > 0 && h(
+          "div",
+          null,
+          h(
+            "button",
+            {
+              type: "button",
+              className: "loom-reuse-toggle",
+              "aria-expanded": noiseOpen,
+              onClick: () => setNoiseOpen((prev) => !prev)
+            },
+            interpolate(t("graduateNoiseToggle"), {
+              count: noiseInfo.count,
+              size: formatBytes(noiseInfo.bytes)
+            })
+          ),
+          noiseOpen && h(
+            "ul",
+            { className: "loom-plan-list" },
+            noiseInfo.entries.map((item) => h(
+              "li",
+              { key: item.name },
+              `${item.name} \xB7 ${formatBytes(item.bytes)}`
+            ))
+          )
+        )
+      ),
+      hasConflict && h(
+        "div",
+        { className: "loom-field" },
+        h("div", { className: "loom-field-label" }, t("graduateConflictStrategy")),
+        h(
+          "div",
+          { className: "loom-mode-options", role: "radiogroup" },
+          h(
+            "label",
+            { className: "loom-mode-option" },
+            h("input", {
+              type: "radio",
+              name: "loom-grad-conflict",
+              checked: conflictStrategy === "rename",
+              onChange: () => setConflictStrategy("rename")
+            }),
+            t("graduateConflictRename")
+          ),
+          h(
+            "label",
+            { className: "loom-mode-option" },
+            h("input", {
+              type: "radio",
+              name: "loom-grad-conflict",
+              checked: conflictStrategy === "skip",
+              onChange: () => setConflictStrategy("skip")
+            }),
+            t("graduateConflictSkip")
+          )
+        )
+      ),
+      hasFiles && h(
+        "div",
+        { className: "loom-field" },
+        h("div", { className: "loom-field-label" }, t("graduateFileAction")),
+        h(
+          "div",
+          { className: "loom-mode-options", role: "radiogroup" },
+          h(
+            "label",
+            { className: "loom-mode-option" },
+            h("input", {
+              type: "radio",
+              name: "loom-grad-action",
+              checked: fileAction === "move",
+              onChange: () => setFileAction("move")
+            }),
+            t("graduateActionMove")
+          ),
+          h(
+            "label",
+            { className: "loom-mode-option" },
+            h("input", {
+              type: "radio",
+              name: "loom-grad-action",
+              checked: fileAction === "copy",
+              onChange: () => setFileAction("copy")
+            }),
+            t("graduateActionCopy")
+          )
+        )
+      ),
+      error.length > 0 && h("div", { className: "loom-warn", role: "alert" }, error)
+    )
+  );
+}
+function ManageTempFilesModal({ open = true, bridge, sessionState, t, onChangeStorage, onDeletedWorkspaces, onClose }) {
+  const [data, setData] = React.useState(void 0);
+  const [busy, setBusy] = React.useState(true);
+  const [error, setError] = React.useState("");
+  const [notice, setNotice] = React.useState("");
+  const load = React.useCallback(async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const value = await bridge.listChatSandboxes({});
+      setData(value);
+    } catch (cause) {
+      setError(String(cause?.message ?? cause));
+    } finally {
+      setBusy(false);
+    }
+  }, [bridge]);
+  React.useEffect(() => {
+    if (open) void load();
+  }, [open, load]);
+  const clean = async (payload) => {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await bridge.cleanupChatSandboxes(payload);
+      if (typeof onDeletedWorkspaces === "function") onDeletedWorkspaces(res?.deletedWorkspaceIds);
+      setNotice(interpolate(t("tempCleanDone"), {
+        count: res.removedCount ?? 0,
+        size: formatBytes(res.freedBytes ?? 0)
+      }));
+      await load();
+    } catch (cause) {
+      setError(String(cause?.message ?? cause));
+      setBusy(false);
+    }
+  };
+  const sandboxes = Array.isArray(data?.sandboxes) ? data.sandboxes : [];
+  const withFiles = sandboxes.filter((entry) => entry.hasFiles === true || (entry.fileCount ?? 0) > 0 || (entry.bytes ?? 0) > 0);
+  const archivedCount = withFiles.filter((entry) => entry.isArchived === true || entry.status === "archived").length;
+  const showSysTip = data?.isSystemDrive === true && (data?.totalBytes ?? 0) >= 100 * 1024 * 1024;
+  const statusLabel = (entry) => {
+    if (entry.status === "graduated") return t("tempStatusGraduated");
+    if (entry.isArchived === true || entry.status === "archived") return t("tempStatusArchived");
+    return t("tempStatusActive");
+  };
+  return h(
+    Modal,
+    {
+      open,
+      onClose: open ? onClose : () => {
+      },
+      title: t("tempTitle"),
+      description: t("tempDescription"),
+      closeLabel: t("close"),
+      className: "loom-editor",
+      footer: h(
+        React.Fragment,
+        null,
+        h(Button, {
+          variant: "outline",
+          disabled: busy || archivedCount === 0,
+          onClick: () => {
+            void clean({ mode: "archived" });
+          }
+        }, t("tempCleanArchived")),
+        h(Button, { variant: "primary", onClick: onClose }, t("close"))
+      )
+    },
+    h(
+      "div",
+      { className: "loom-storage-box" },
+      data && h(
+        "div",
+        { className: "loom-temp-summary" },
+        h(
+          "div",
+          null,
+          h("div", { className: "loom-manage-title" }, interpolate(t("tempSummary"), {
+            count: data.totalCount ?? sandboxes.length,
+            size: formatBytes(data.totalBytes ?? 0)
+          })),
+          h("div", { className: "loom-storage-path" }, data.rootPath || data.defaultRootPath || t("chatDefaultSandboxRoot"))
+        ),
+        typeof onChangeStorage === "function" && h(Button, {
+          variant: "outline",
+          size: "sm",
+          onClick: () => {
+            onClose();
+            onChangeStorage();
+          }
+        }, t("changeChatStorageShort"))
+      ),
+      showSysTip && h("div", { className: "loom-preflight-callout loom-preflight-callout-warn" }, t("tempSystemDriveTip")),
+      h("div", { className: "loom-safety-note" }, t("tempSafetyNote")),
+      notice.length > 0 && h("div", { className: "loom-muted", role: "status" }, notice),
+      error.length > 0 && h("div", { className: "loom-warn", role: "alert" }, error),
+      busy && !data ? h("div", { className: "loom-muted", role: "status" }, t("tempLoading")) : withFiles.length === 0 ? h("div", { className: "loom-muted" }, t("tempEmpty")) : h(
+        "div",
+        { className: "loom-manage-list" },
+        withFiles.map((entry) => {
+          const title = sessionState?.byId?.[entry.sessionId]?.displayTitle || entry.dirName || entry.sessionId;
+          return h(
+            "div",
+            { key: entry.sessionId || entry.path, className: "loom-manage-row" },
+            h(
+              "div",
+              { className: "loom-manage-head" },
+              h(
+                "div",
+                { className: "loom-manage-title-wrap" },
+                h("span", { className: "loom-manage-title" }, title),
+                h("span", { className: "loom-manage-tag" }, statusLabel(entry))
+              ),
+              h(Button, {
+                variant: "outline",
+                size: "sm",
+                disabled: busy || !entry.sessionId,
+                onClick: () => {
+                  void clean({ mode: "ids", sessionIds: [entry.sessionId] });
+                }
+              }, t("tempCleanRow"))
+            ),
+            h("div", { className: "loom-manage-path", title: entry.path }, entry.path),
+            h(
+              "div",
+              { className: "loom-organize-meta" },
+              `${interpolate(t("tempFileCount"), { count: entry.fileCount ?? 0, size: formatBytes(entry.bytes ?? 0) })}` + (typeof entry.updatedAt === "number" ? ` \xB7 ${sessionTime({ updatedAt: entry.updatedAt }, t)}` : "")
+            )
+          );
+        })
+      )
+    )
+  );
+}
 function AssignProjectModal({ sessionTitle, currentBinding, projects, onSelect, onClose, t }) {
   return h(
     Modal,
@@ -5625,9 +6715,23 @@ function LoomSidebarHost({ bridge, ctx, search }) {
     const [notice, setNotice] = React.useState("");
     const [bindings, setBindings] = React.useState({});
     const bindingsRef = React.useRef({});
+    const [sandboxInfo, setSandboxInfo] = React.useState({
+      loaded: false,
+      rootPath: "",
+      defaultRootPath: "",
+      isSystemDrive: false,
+      totalBytes: 0,
+      totalCount: 0,
+      workspaceIds: [],
+      sandboxes: []
+    });
+    const sandboxInfoRef = React.useRef(sandboxInfo);
     const [editing, setEditing] = React.useState(null);
     const [organizing, setOrganizing] = React.useState(false);
     const [managingFolders, setManagingFolders] = React.useState(false);
+    const [storageOpen, setStorageOpen] = React.useState(false);
+    const [tempOpen, setTempOpen] = React.useState(false);
+    const [graduating, setGraduating] = React.useState(null);
     const [jumpRequest, setJumpRequest] = React.useState(null);
     const [deleting, setDeleting] = React.useState(null);
     const [deletingWorkspace, setDeletingWorkspace] = React.useState(null);
@@ -5695,6 +6799,36 @@ function LoomSidebarHost({ bridge, ctx, search }) {
       setBindings(next);
       return { ok: true, bindings: next };
     }, [bridge2, refreshBindings]);
+    const refreshSandboxes = React.useCallback(async () => {
+      try {
+        if (typeof bridge2.listChatSandboxes !== "function") return sandboxInfoRef.current;
+        const value = await bridge2.listChatSandboxes({});
+        if (value && typeof value === "object") {
+          const next = {
+            loaded: true,
+            ...value,
+            workspaceIds: Array.isArray(value.workspaceIds) ? value.workspaceIds : [],
+            sandboxes: Array.isArray(value.sandboxes) ? value.sandboxes : []
+          };
+          sandboxInfoRef.current = next;
+          setSandboxInfo(next);
+          return next;
+        }
+      } catch {
+      }
+      return sandboxInfoRef.current;
+    }, [bridge2]);
+    const deleteBackingWorkspaces = React.useCallback((ids) => {
+      if (!Array.isArray(ids) || ids.length === 0) return;
+      if (!ctx2.workspaces || typeof ctx2.workspaces.delete !== "function") return;
+      const seen = /* @__PURE__ */ new Set();
+      for (const wsId of ids) {
+        if (typeof wsId !== "string" || wsId.length === 0 || seen.has(wsId)) continue;
+        seen.add(wsId);
+        void Promise.resolve(ctx2.workspaces.delete(wsId)).catch(() => {
+        });
+      }
+    }, [ctx2]);
     const reload = React.useCallback(async () => {
       try {
         const value = await bridge2.getManifest();
@@ -5706,7 +6840,12 @@ function LoomSidebarHost({ bridge, ctx, search }) {
         setError(cause.message);
       }
       void refreshBindings();
-    }, [bridge2, refreshBindings]);
+      void refreshSandboxes();
+      if (typeof bridge2.cleanupChatSandboxes === "function") {
+        void bridge2.cleanupChatSandboxes({ mode: "empty" }).then((res) => deleteBackingWorkspaces(res?.deletedWorkspaceIds)).catch(() => {
+        });
+      }
+    }, [bridge2, deleteBackingWorkspaces, refreshBindings, refreshSandboxes]);
     React.useEffect(() => {
       void reload();
     }, [reload]);
@@ -5752,6 +6891,66 @@ function LoomSidebarHost({ bridge, ctx, search }) {
     }, [bridge2, reload, t]);
     const projects = manifest?.projects ?? [];
     const chatsCwd = typeof manifest?.chatsCwd === "string" ? manifest.chatsCwd : void 0;
+    const chatMode = manifest?.chatMode === "fixed" ? "fixed" : "scratch";
+    const sandboxSessionIds = React.useMemo(() => {
+      const set = /* @__PURE__ */ new Set();
+      for (const entry of sandboxInfo.sandboxes || []) {
+        if (entry?.status !== "graduated" && typeof entry?.sessionId === "string" && entry.sessionId.length > 0) {
+          set.add(entry.sessionId);
+        }
+      }
+      return set;
+    }, [sandboxInfo]);
+    const sandboxPaths = React.useMemo(() => {
+      const set = /* @__PURE__ */ new Set();
+      for (const entry of sandboxInfo.sandboxes || []) {
+        if (entry?.status !== "graduated" && typeof entry?.path === "string" && entry.path.length > 0) {
+          set.add(comparablePath(entry.path));
+        }
+      }
+      return set;
+    }, [sandboxInfo]);
+    const sandboxWorkspaceIds = React.useMemo(() => {
+      const set = /* @__PURE__ */ new Set();
+      const pathSet = /* @__PURE__ */ new Set();
+      for (const wsId of sandboxInfo.workspaceIds || []) {
+        if (typeof wsId === "string" && wsId.length > 0) set.add(wsId);
+      }
+      for (const entry of sandboxInfo.sandboxes || []) {
+        if (typeof entry?.workspaceId === "string" && entry.workspaceId.length > 0) {
+          set.add(entry.workspaceId);
+        }
+        if (typeof entry?.path === "string" && entry.path.length > 0) {
+          pathSet.add(comparablePath(entry.path));
+        }
+      }
+      const rootRaw = chatsCwd || sandboxInfo.rootPath;
+      const rootComp = typeof rootRaw === "string" ? comparablePath(rootRaw) : "";
+      for (const ws of snapshot && snapshot.items || []) {
+        if (!ws || typeof ws.workspaceId !== "string" || ws.workspaceId.length === 0) continue;
+        if (typeof ws.path !== "string" || ws.path.length === 0) continue;
+        const wsComp = comparablePath(ws.path);
+        if (pathSet.has(wsComp)) {
+          set.add(ws.workspaceId);
+          continue;
+        }
+        if (rootComp.length > 0 && wsComp.startsWith(`${rootComp}/`)) {
+          const rest = wsComp.slice(rootComp.length + 1);
+          if (rest.length > 0 && !rest.includes("/") && SANDBOX_DIR_PATTERN.test(rest)) {
+            set.add(ws.workspaceId);
+          }
+        }
+      }
+      return set;
+    }, [sandboxInfo, snapshot, chatsCwd]);
+    const visibleWorkspaces = React.useMemo(
+      () => (snapshot?.items ?? []).filter((item) => !sandboxWorkspaceIds.has(item?.workspaceId)),
+      [snapshot, sandboxWorkspaceIds]
+    );
+    const visibleSnapshot = React.useMemo(
+      () => snapshot ? { ...snapshot, items: visibleWorkspaces } : snapshot,
+      [snapshot, visibleWorkspaces]
+    );
     const workspaceForPath = (path) => (snapshot?.items ?? []).find((item) => comparablePath(item.path) === comparablePath(path));
     const pickFolder = React.useCallback(async (initialPath) => {
       const navigation = ctx2.get("uiWorkspace");
@@ -5776,6 +6975,61 @@ function LoomSidebarHost({ bridge, ctx, search }) {
       const navigation = ctx2.get("uiWorkspace");
       if (navigation === void 0) return;
       try {
+        if (chatMode === "scratch" && typeof bridge2.createChatSandbox === "function") {
+          const info = sandboxInfoRef.current.loaded ? sandboxInfoRef.current : await refreshSandboxes();
+          const reusableId = findReusableBlankSandbox(sessionState, snapshot, info);
+          if (reusableId !== void 0) {
+            navigation.openSession(reusableId);
+            return;
+          }
+          const alloc = await bridge2.createChatSandbox({});
+          const registerLocalSandbox = (entry) => {
+            const prev = sandboxInfoRef.current;
+            const prevIds = Array.isArray(prev.workspaceIds) ? prev.workspaceIds : [];
+            const nextIds = entry.workspaceId && !prevIds.includes(entry.workspaceId) ? [...prevIds, entry.workspaceId] : prevIds;
+            const prevList = Array.isArray(prev.sandboxes) ? prev.sandboxes : [];
+            const nextList = entry.sessionId ? [...prevList.filter((item) => item?.sessionId !== entry.sessionId), entry] : prevList;
+            const next = { ...prev, workspaceIds: nextIds, sandboxes: nextList };
+            sandboxInfoRef.current = next;
+            setSandboxInfo(next);
+          };
+          let backingWsId;
+          try {
+            if (ctx2.workspaces && typeof ctx2.workspaces.create === "function") {
+              const createdWs = await ctx2.workspaces.create({ path: alloc.path });
+              const rawId = typeof createdWs === "string" ? createdWs : createdWs?.workspaceId ?? createdWs?.id ?? createdWs?.workspace?.workspaceId;
+              if (typeof rawId === "string" && rawId.length > 0) {
+                backingWsId = rawId;
+                registerLocalSandbox({ workspaceId: backingWsId });
+                if (typeof ctx2.workspaces.rename === "function") {
+                  await Promise.resolve(ctx2.workspaces.rename(backingWsId, t("sectionChats"))).catch(() => {
+                  });
+                }
+              }
+            }
+            const sessionId2 = backingWsId ? await ctx2.sessions.create({ workspaceId: backingWsId }) : await ctx2.sessions.create({ cwd: alloc.path });
+            registerLocalSandbox({
+              sessionId: sessionId2,
+              path: alloc.path,
+              rootPath: alloc.rootPath || sandboxInfoRef.current.rootPath,
+              ...backingWsId ? { workspaceId: backingWsId } : {},
+              status: "active",
+              createdAt: Date.now()
+            });
+            await bridge2.createChatSandbox({
+              sessionId: sessionId2,
+              path: alloc.path,
+              ...backingWsId ? { workspaceId: backingWsId } : {}
+            });
+            void refreshBindings();
+            void refreshSandboxes();
+            navigation.openSession(sessionId2);
+          } catch (innerError) {
+            if (backingWsId) deleteBackingWorkspaces([backingWsId]);
+            throw innerError;
+          }
+          return;
+        }
         let target = chatsCwd;
         if (target === void 0) {
           const picked = await pickFolder(void 0);
@@ -5793,7 +7047,7 @@ function LoomSidebarHost({ bridge, ctx, search }) {
       } catch (cause) {
         setError(interpolate(t("saveFailed"), { message: cause.message }));
       }
-    }, [ctx2, chatsCwd, pickFolder, put, t]);
+    }, [bridge2, ctx2, chatMode, chatsCwd, deleteBackingWorkspaces, pickFolder, put, refreshBindings, refreshSandboxes, sessionState, snapshot, t]);
     const setChatsFolder = React.useCallback(async (explicit) => {
       try {
         const picked = explicit ?? (await pickFolder(chatsCwd)).path;
@@ -5829,6 +7083,7 @@ function LoomSidebarHost({ bridge, ctx, search }) {
         panelActive,
         bindScrollerRef,
         jumpRequest,
+        hiddenWorkspaceIds: sandboxWorkspaceIds,
         t,
         onAdvancedSearch: search && ((query, currentProjects) => search.open(query, projects, currentProjects)),
         searchEntryLabel: t("advancedSearch"),
@@ -5875,16 +7130,28 @@ function LoomSidebarHost({ bridge, ctx, search }) {
         onOpenManageFolders: () => setManagingFolders(true),
         onDeleteProject: (project) => setDeleting(project),
         onPreflightProject: (project) => setPreflighting(project),
-        // The 聊天 section's own entry point and its default folder.
+        // The 聊天 section's own entry point and its storage / mode menu.
         chatsCwd,
+        chatMode,
+        chatRootPath: sandboxInfo.rootPath || sandboxInfo.defaultRootPath,
+        sandboxSessionIds,
+        sandboxPaths,
         onNewChat: () => {
           void startChat();
+        },
+        onChangeChatStorage: () => setStorageOpen(true),
+        onManageTempFiles: () => setTempOpen(true),
+        onToggleChatMode: () => {
+          const nextMode = chatMode === "fixed" ? "scratch" : "fixed";
+          setNotice("");
+          void put({ chatMode: nextMode });
         },
         onSetChatsCwd: (verb) => {
           if (verb === "clear") clearChatsFolder();
           else void setChatsFolder(void 0);
         },
         onMigrateSession: (id, title) => setMigrating({ id, title }),
+        onGraduateSession: (id, title) => setGraduating({ id, title, selectedProjectId: "" }),
         onAssignProject: (id, title) => setAssigning({ id, title }),
         onTogglePin: (sessionId, currentlyPinned) => {
           const navigation = ctx2.get("uiWorkspace");
@@ -5909,7 +7176,15 @@ function LoomSidebarHost({ bridge, ctx, search }) {
         },
         onArchiveSession: (sessionId) => {
           const navigation = ctx2.get("uiWorkspace");
-          if (navigation !== void 0) void navigation.archiveSession(sessionId);
+          if (navigation !== void 0) {
+            void Promise.resolve(navigation.archiveSession(sessionId)).then(() => {
+              if (typeof bridge2.cleanupChatSandboxes === "function") {
+                void bridge2.cleanupChatSandboxes({ mode: "empty" }).then((res) => deleteBackingWorkspaces(res?.deletedWorkspaceIds)).catch(() => {
+                });
+              }
+            }).catch(() => {
+            });
+          }
         },
         onRenameWorkspace: (workspaceId, currentTitle) => setRenaming({ kind: "workspace", id: workspaceId, title: currentTitle }),
         onDeleteWorkspace: (workspaceId) => {
@@ -6002,8 +7277,8 @@ function LoomSidebarHost({ bridge, ctx, search }) {
         project: editing.id === void 0 ? void 0 : editing,
         initialTitle: editing.initialTitle ?? "",
         initialWorkspaceIds: editing.initialWorkspaceIds ?? [],
-        workspaces: snapshot?.items ?? [],
-        snapshot,
+        workspaces: visibleWorkspaces,
+        snapshot: visibleSnapshot,
         sessionState,
         sessionBindings: bindings,
         projects,
@@ -6022,15 +7297,105 @@ function LoomSidebarHost({ bridge, ctx, search }) {
               projectId: project.id
             })));
           }
+          if (editing?.returnToGraduate) {
+            setGraduating((prev) => prev ? { ...prev, selectedProjectId: project.id } : prev);
+          }
           return result;
         },
         onClose: () => setEditing(null),
         t
       }),
-      organizing && h(QuickOrganizeModal, {
-        workspaces: snapshot?.items ?? [],
+      storageOpen && h(ChatStorageModal, {
+        currentRoot: chatsCwd || sandboxInfo.rootPath,
+        defaultRoot: sandboxInfo.defaultRootPath,
+        open: picking === null,
+        onPickFolder: () => pickFolder(chatsCwd || sandboxInfo.rootPath || void 0),
+        bridge: bridge2,
+        t,
+        onClose: () => setStorageOpen(false),
+        onMigrated: async (res) => {
+          if (res?.manifest) {
+            manifestRef.current = res.manifest;
+            if (typeof res.revision === "string") revisionRef.current = res.revision;
+            setManifest(res.manifest);
+          }
+          const navigation = ctx2.get("uiWorkspace");
+          const pinned = new Set(snapshot && snapshot.pinnedSessionIds || []);
+          const currentId = Object.values(sessionState && sessionState.byId || {}).find((s) => (s?.retainedBy?.mainView ?? 0) > 0)?.id;
+          for (const pair of res?.migratedSessions || []) {
+            if (!pair?.oldSessionId || !pair?.newSessionId) continue;
+            if (navigation) {
+              try {
+                await navigation.archiveSession(pair.oldSessionId);
+              } catch {
+              }
+              if (pinned.has(pair.oldSessionId) && typeof navigation.pinSession === "function") {
+                try {
+                  await navigation.pinSession(pair.newSessionId);
+                } catch {
+                }
+              }
+              if (currentId === pair.oldSessionId) {
+                navigation.openSession(pair.newSessionId);
+              }
+            }
+          }
+          deleteBackingWorkspaces(res?.deletedWorkspaceIds);
+          await refreshBindings();
+          await refreshSandboxes();
+        }
+      }),
+      tempOpen && h(ManageTempFilesModal, {
+        open: true,
+        bridge: bridge2,
+        sessionState,
+        t,
+        onChangeStorage: () => setStorageOpen(true),
+        onDeletedWorkspaces: deleteBackingWorkspaces,
+        onClose: () => {
+          setTempOpen(false);
+          void refreshSandboxes();
+        }
+      }),
+      graduating !== null && h(GraduateChatModal, {
+        sessionId: graduating.id,
+        sessionTitle: graduating.title,
         projects,
         snapshot,
+        selectedProjectId: graduating.selectedProjectId,
+        open: editing === null,
+        bridge: bridge2,
+        t,
+        onCreateProject: () => setEditing({ returnToGraduate: true }),
+        onOpenSession: (sessionId) => {
+          const navigation = ctx2.get("uiWorkspace");
+          if (navigation !== void 0) navigation.openSession(sessionId);
+        },
+        onGraduated: async (res) => {
+          const navigation = ctx2.get("uiWorkspace");
+          const pinned = new Set(snapshot && snapshot.pinnedSessionIds || []);
+          if (navigation && res?.sourceSessionId) {
+            try {
+              await navigation.archiveSession(res.sourceSessionId);
+            } catch {
+            }
+            if (pinned.has(res.sourceSessionId) && res?.newSessionId && typeof navigation.pinSession === "function") {
+              try {
+                await navigation.pinSession(res.newSessionId);
+              } catch {
+              }
+            }
+          }
+          deleteBackingWorkspaces(res?.deletedWorkspaceIds);
+          await refreshBindings();
+          await refreshSandboxes();
+        },
+        onClose: () => setGraduating(null)
+      }),
+      organizing && h(QuickOrganizeModal, {
+        workspaces: visibleWorkspaces,
+        projects,
+        snapshot: visibleSnapshot,
         sessionState,
         sessionBindings: bindings,
         t,
@@ -6070,7 +7435,7 @@ function LoomSidebarHost({ bridge, ctx, search }) {
         }
       }),
       managingFolders && h(ManageFoldersModal, {
-        snapshot,
+        snapshot: visibleSnapshot,
         projects,
         sessionState,
         open: renaming === null && deletingWorkspace === null,
@@ -6187,7 +7552,7 @@ function LoomSidebarHost({ bridge, ctx, search }) {
       migrating !== null && h(MigrateModal, {
         sessionId: migrating.id,
         sessionTitle: migrating.title,
-        snapshot,
+        snapshot: visibleSnapshot,
         projects,
         bridge: bridge2,
         t,
@@ -6354,9 +7719,12 @@ function apply(ctx) {
   }
 }
 module.exports = {
+  ChatStorageModal,
+  GraduateChatModal,
   LoomSidebar,
   LoomSidebarHost,
   ManageFoldersModal,
+  ManageTempFilesModal,
   MigrateModal,
   PreflightModal,
   PreflightPanel,

@@ -299,3 +299,23 @@ test('loom-profile-project virtual skill appears only in Loom project sessions a
   assert.equal(loaded.name, 'loom-profile-project');
   assert.match(loaded.content, /manifest\.json/);
 });
+
+test('isChatSandboxPath short-circuits skill discovery before querying projects', async () => {
+  let queried = 0;
+  const provider = createSkillProvider({
+    includeProfileSkill: true,
+    isChatSandboxPath: async cwd => cwd.startsWith('/scratch/'),
+    getProjectsForPath: async () => {
+      queried += 1;
+      return {
+        projects: [{
+          project: { id: 'p1', title: 'P', members: [{ workspaceId: 'ws-a', role: 'writable' }] },
+          pathsByWorkspaceId: { 'ws-a': '/scratch/chat-1' },
+        }],
+      };
+    },
+  });
+
+  assert.deepEqual(await provider.list({ cwd: '/scratch/chat-1' }), []);
+  assert.equal(queried, 0, 'chat sandbox cwd must return [] before querying projects');
+});

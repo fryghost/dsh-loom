@@ -22,7 +22,7 @@ import { dirname, join } from 'node:path';
 
 import manifest from '../core/manifest.cjs';
 
-const { chatsFolderOf, createEmptyManifest, readManifest, normalizeManifest, SCHEMA_VERSION } = manifest;
+const { chatsFolderOf, createEmptyManifest, normalizeChatMode, readManifest, normalizeManifest, SCHEMA_VERSION } = manifest;
 
 const MANIFEST_DIR = 'projects';
 const MANIFEST_FILE = 'manifest.json';
@@ -120,13 +120,14 @@ async function saveManifest(dshHome, value, options = {}) {
 
   const normalized = normalizeManifest(value, options);
   const chatsCwd = chatsFolderOf(normalized);
+  const chatMode = normalizeChatMode(normalized.chatMode);
   const payload = {
     schemaVersion: SCHEMA_VERSION,
     manifestVersion: MANIFEST_VERSION,
-    // A whole-manifest preference, so it is written beside `projects` rather
-    // than inside one. Omitted when unset, keeping a history-free manifest
-    // byte-identical to what earlier versions wrote.
+    // Whole-manifest preferences live beside `projects` rather than inside one.
+    // Omitted when unset/default, keeping existing manifests byte-identical.
     ...(chatsCwd === undefined ? {} : { chatsCwd }),
+    ...(chatMode === undefined ? {} : { chatMode }),
     projects: normalized.projects,
   };
   const mkdirImpl = options.mkdir ?? mkdir;

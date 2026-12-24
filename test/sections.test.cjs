@@ -881,3 +881,35 @@ test('partitionProjectTabEntries penetrates inactive folders on search and break
   // Original input row sessions must not be mutated.
   assert.deepEqual(workspaceRows[0].sessions.map(s => s.id), ['sw1', 'sw2']);
 });
+
+test('hiddenWorkspaceIds omits backing chat workspaces from workspaceRows and routes their sessions into chatSessions', () => {
+  const { snapshot, sessionState } = stores({
+    workspaces: [
+      workspace('ws-user', 'UserRepo', ['s-user'], '/work/user'),
+      workspace('ws-chat-1', '聊天', ['s-chat'], '/chats/20261225-022343-eecc01'),
+    ],
+    sessions: {
+      's-user': at('s-user', '/work/user', 'User Session'),
+      's-chat': {
+        id: 's-chat',
+        displayTitle: '20261225-022343-eecc01',
+        cwd: '/chats/20261225-022343-eecc01',
+        running: false,
+        blank: true,
+        updatedAt: 2,
+        retainedBy: { mainView: 1 },
+      },
+    },
+    ids: ['s-user', 's-chat'],
+  });
+
+  const result = deriveSections({
+    projects: [],
+    snapshot,
+    sessionState,
+    hiddenWorkspaceIds: new Set(['ws-chat-1']),
+  });
+
+  assert.deepEqual(result.workspaceRows.map(row => row.key), ['ws-user']);
+  assert.deepEqual(result.chatSessions.map(item => item.id), ['s-chat']);
+});

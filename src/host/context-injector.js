@@ -380,6 +380,9 @@ function createProjectContextMiddleware(deps) {
       const instructionMode = resolveEffectiveInstructionMode(matchedProjects);
       const instructions = await gatherRuntimeInstructions(matchedProjects, instructionMode, deps);
       const profilesByKey = await gatherFolderProfiles(matchedProjects, deps);
+      const graduationNote = (sessionId !== undefined && typeof deps.getGraduationNote === 'function')
+        ? await deps.getGraduationNote(sessionId)
+        : undefined;
 
       const built = buildProjectContext({
         cwd,
@@ -390,6 +393,7 @@ function createProjectContextMiddleware(deps) {
         instructions,
         instructionMode,
         profilesByKey,
+        graduationNote,
         platform,
       });
       if (built === undefined) return decision;

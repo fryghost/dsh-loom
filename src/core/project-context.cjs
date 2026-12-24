@@ -332,8 +332,12 @@ function buildProjectContext(input = {}) {
   } else {
     lines.push(`This session belongs to Loom projects: ${projectTitles.map(t => `"${t}"`).join(', ')}.`);
   }
+  const graduationNote = typeof input.graduationNote === 'string' ? input.graduationNote.trim() : '';
   if (projectBriefs.length > 0) {
     lines.push(`Project brief: ${projectBriefs.join(' | ')}`);
+  }
+  if (graduationNote.length > 0) {
+    lines.push(`Graduation note: ${graduationNote}`);
   }
   lines.push('');
   lines.push('Members (current working directory marked with *):');

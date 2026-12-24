@@ -530,3 +530,63 @@ test('buildProjectContext renders project brief, member kind/purpose profiles, a
   });
   assert.notEqual(updated.digest, built.digest, 'changing project.note must refresh digest');
 });
+
+test('graduationNote renders inside <loom-project-context> and deduplicates idempotently via digest', async () => {
+  const { createProjectContextMiddleware } = await loadInjector();
+  const root = await mkdtemp(join(tmpdir(), 'loom-grad-note-'));
+  try {
+    const projectDir = join(root, 'proj');
+    await mkdir(projectDir, { recursive: true });
+    const note = 'Graduated from chat sandbox D:/chats/s1; migrated files are now located at: D:/proj/a.py — edit files at their new project paths.';
+
+    const built = buildProjectContext({
+      cwd: projectDir,
+      projects: [{
+        project: { id: 'p1', title: 'P', members: [{ workspaceId: 'ws-a', role: 'writable' }] },
+        pathsByWorkspaceId: { 'ws-a': projectDir },
+        namesByWorkspaceId: { 'ws-a': 'proj' },
+      }],
+      sandboxMode: 'danger-full-access',
+      graduationNote: note,
+    });
+    assert.match(built.text, new RegExp(`Graduation note: ${note.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+
+    const events = new Map();
+    const session = {
+      id: 'grad-session',
+      header: { cwd: projectDir },
+      surface: { nodes: [] },
+      eventAt: seq => events.get(seq),
+    };
+    const middleware = createProjectContextMiddleware({
+      getProjectsForPath: async () => ({
+        projects: [{
+          project: { id: 'p1', title: 'P', members: [{ workspaceId: 'ws-a', role: 'writable' }] },
+          pathsByWorkspaceId: { 'ws-a': projectDir },
+          namesByWorkspaceId: { 'ws-a': 'proj' },
+        }],
+      }),
+      getSandboxInfo: async () => ({ sandboxMode: 'danger-full-access', additionalWritableRoots: [] }),
+      getGraduationNote: async id => (id === 'grad-session' ? note : undefined),
+    });
+
+    const userMsg = { id: 'u1', role: 'user', content: [{ type: 'text', text: 'edit a.py' }] };
+    const step1 = await middleware(
+      { agent: { session }, messages: [userMsg], step: 1, signal: new AbortController().signal },
+      async () => ({ kind: 'proceed', messages: [userMsg] }),
+    );
+    assert.equal(step1.messages.length, 2);
+    assert.match(step1.messages[1].content[0].text, /Graduation note: Graduated from chat sandbox/);
+
+    events.set(1, { type: 'user/message', data: step1.messages[1] });
+    session.surface.nodes.push(1);
+
+    const step2 = await middleware(
+      { agent: { session }, messages: [userMsg], step: 2, signal: new AbortController().signal },
+      async () => ({ kind: 'proceed', messages: [userMsg] }),
+    );
+    assert.equal(step2.messages.length, 1, 'identical graduationNote digest must deduplicate on subsequent turns');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
