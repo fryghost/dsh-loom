@@ -90,13 +90,12 @@ test('declares uiWorkspace so navigation cannot silently no-op', () => {
   assert.match(code, /'uiWorkspace'/, 'navigation is essential, so it belongs in inject');
 });
 
-test('claims sidebar.workspaces so the three sections include the native grouping', () => {
+test('claims sidebar.workspaces so the three tabs unify projects, folders, and chats', () => {
   // This seat IS the browsing region, and claiming it shadows the shipped
-  // browser. That is correct HERE, unlike an earlier attempt that replaced the
-  // browser with a projects-only list: 项目 / 工作区 / 聊天 CONTAIN the native
-  // workspace grouping, so the user loses nothing.
+  // browser. That is correct HERE: the three tabs (最近 / 项目 / 聊天) unify
+  // formal projects, active/inactive standalone folders, and unattributed chats.
   assert.match(code, /name:\s*'sidebar\.workspaces'/,
-    'the sidebar browser is where the three sections live');
+    'the sidebar browser is where the three tabs live');
   assert.match(code, /priority:\s*-100/, 'lowest priority renders; this must beat the shipped 0');
   assert.match(code, /LoomSidebarHost/, 'the sections come from the Loom sidebar host');
 });
@@ -237,11 +236,15 @@ test('the project editor rebuilds members through the manifest rule', () => {
     + 'and how members the registry could not resolve were pruned on save');
 });
 
-test('a claimed workspace is annotated rather than hidden', () => {
-  // Filtering claimed folders out of 工作区 made a folder look exclusive to its
-  // project — and look like it had vanished the moment it joined one.
-  assert.match(code, /claimedBy/, 'a claimed folder names the projects claiming it');
-  assert.match(code, /loom-claimed/, 'and says so in the row itself');
+test('project-tab partitioning uses standaloneBadge and ManageFoldersModal keeps claimed pills', () => {
+  // P4 folds unclaimed standalone folders and claimed folders with explicit
+  // `projectId: null` sessions into the Projects tab via partitionProjectTabEntries,
+  // marks the latter with `loom-standalone-badge`, and exposes full `claimedBy`
+  // project pills inside ManageFoldersModal.
+  assert.match(code, /partitionProjectTabEntries\s*\(/, 'projects tab uses the shared partitioning helper');
+  assert.match(code, /claimedBy/, 'claimed status drives standalone + behavior and folder management');
+  assert.match(code, /loom-claimed/, 'ManageFoldersModal keeps claiming project silk pills');
+  assert.match(code, /loom-standalone-badge/, 'explicit standalone rows render the standalone badge');
 });
 
 test('the two dictionaries carry exactly the same keys', () => {

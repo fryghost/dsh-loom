@@ -152,12 +152,17 @@ test('both row kinds can pin their actions, not just the one that was tested', (
 });
 
 test('pinning the actions also freezes the rest of the row appearance', () => {
-  // Pinning the anchor alone is not enough. `.loom-claimed` is hidden on hover;
-  // letting it reappear mid-menu changes the row's content width and shifts the
-  // anchor sideways, taking the open menu with it, and a returning timestamp
-  // would push the actions out from under the pointer. The whole hover
-  // appearance therefore has to be held by the same state class.
+  // Pinning the anchor alone is not enough. `.loom-standalone-badge` and
+  // `.loom-claimed` are hidden on hover; letting them reappear mid-menu changes
+  // the row's content width and shifts the anchor sideways, taking the open menu
+  // with it, and a returning timestamp would push the actions out from under the
+  // pointer. The whole hover appearance therefore has to be held by the same
+  // state class.
   const css = stylesheet();
+  const standalone = /\.loom-group-head\.loom-menu-open \.loom-standalone-badge[^{]*\{([^}]*)\}/.exec(css);
+  assert.ok(standalone, 'a standalone badge must stay hidden while the row menu is open');
+  assert.match(standalone[1], /display:\s*none/);
+
   const pinned = /\.loom-group-head\.loom-menu-open \.loom-claimed[^{]*\{([^}]*)\}/.exec(css);
   assert.ok(pinned, 'a claimed badge must stay hidden while the row menu is open');
   assert.match(pinned[1], /display:\s*none/);
@@ -181,18 +186,31 @@ const BUNDLE_MARKER = 'loom-menu-open';
  * a way to fire the close the host would fire.
  */
 function loadBundle(React) {
-  const declaration = /^export \{([\s\S]*?)\};?\s*$/m.exec(readFileSync(artifactFile(), 'utf8'));
-  assert.ok(declaration, 'could not parse the host primitives export list');
-  const names = new Set(declaration[1].split(',').map(entry => entry.trim().split(/\s+as\s+/).pop().trim()).filter(Boolean));
+  const artSource = readFileSync(artifactFile(), 'utf8');
+  const cjsNames = new Set();
+  for (const match of artSource.matchAll(/\bexports\.([A-Za-z_$][A-Za-z0-9_$]*)\s*=/g)) {
+    cjsNames.add(match[1]);
+  }
+  const names = cjsNames.size > 0
+    ? cjsNames
+    : (() => {
+      const declaration = /^export \{([\s\S]*?)\};?\s*$/m.exec(artSource);
+      assert.ok(declaration, 'could not parse the host primitives export list');
+      return new Set(declaration[1].split(',').map(entry => entry.trim().split(/\s+as\s+/).pop().trim()).filter(Boolean));
+    })();
 
   const source = readFileSync(BUNDLE, 'utf8');
   const menus = [];
   const stub = {};
-  for (const match of source.matchAll(/\b(Icon[A-Za-z0-9]*Outline[A-Za-z0-9]*)\b/g)) {
+  for (const match of source.matchAll(/\b(Icon[A-Za-z0-9]*(?:Regular|Medium))\b/g)) {
     stub[match[1]] = props => React.createElement('span', { 'data-atom': match[1] }, props?.children ?? null);
   }
-  for (const atom of ['Button', 'Tag', 'StateDot', 'Modal', 'Input']) {
-    stub[atom] = props => React.createElement('span', { 'data-atom': atom }, props?.children ?? null);
+  for (const atom of ['Button', 'Tag', 'StateDot', 'Modal', 'Input', 'Tooltip']) {
+    stub[atom] = atom === 'Tooltip'
+      ? props => props?.children ?? null
+      : atom === 'Modal'
+        ? props => (props?.open === false ? null : React.createElement('span', { 'data-atom': atom }, props?.children ?? null))
+        : props => React.createElement('span', { 'data-atom': atom }, props?.children ?? null);
   }
   // Menu renders the list only while open, and records the props a real click
   // path would call — that is the seam this file needs.
@@ -219,8 +237,12 @@ function loadBundle(React) {
 
 function artifactFile() {
   return [
+    join(CHECKOUT, 'packages', 'client', 'ui-primitives', 'lib', 'client.js'),
+    join(CHECKOUT, 'node_modules', '.pnpm', 'node_modules', '@deepseek-ai', 'dsh-client-ui-primitives', 'lib', 'client.js'),
+    join(CHECKOUT, 'node_modules', '@deepseek-ai', 'dsh-client-ui-primitives', 'lib', 'client.js'),
     join(CHECKOUT, 'node_modules', '.pnpm', 'node_modules', '@deepseek-ai', 'dsh-client-ui-primitives', 'lib', 'index.js'),
     join(CHECKOUT, 'packages', 'client', 'ui-primitives', 'lib', 'index.js'),
+    join(CHECKOUT, 'node_modules', '@deepseek-ai', 'dsh-client-ui-primitives', 'lib', 'index.js'),
   ].find(candidate => existsSync(candidate));
 }
 
@@ -236,6 +258,7 @@ function loadDom() {
   globalThis.HTMLElement = window.HTMLElement;
   globalThis.Element = window.Element;
   globalThis.Node = window.Node;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const React = req('react');
   dom = { React, ReactDOM: req('react-dom/client'), act: React.act };
   return dom;

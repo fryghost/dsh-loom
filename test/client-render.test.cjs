@@ -64,6 +64,9 @@ function findPackage(name) {
 
 function primitivesArtifact() {
   return [
+    join(CHECKOUT, 'packages', 'client', 'ui-primitives', 'lib', 'client.js'),
+    join(CHECKOUT, 'node_modules', '.pnpm', 'node_modules', '@deepseek-ai', 'dsh-client-ui-primitives', 'lib', 'client.js'),
+    join(CHECKOUT, 'node_modules', '@deepseek-ai', 'dsh-client-ui-primitives', 'lib', 'client.js'),
     join(CHECKOUT, 'node_modules', '.pnpm', 'node_modules', '@deepseek-ai', 'dsh-client-ui-primitives', 'lib', 'index.js'),
     join(CHECKOUT, 'packages', 'client', 'ui-primitives', 'lib', 'index.js'),
     join(CHECKOUT, 'node_modules', '@deepseek-ai', 'dsh-client-ui-primitives', 'lib', 'index.js'),
@@ -137,29 +140,38 @@ function loadDom() {
     globalThis.HTMLElement = window.HTMLElement;
     globalThis.Element = window.Element;
     globalThis.Node = window.Node;
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     domGlobalsInstalled = true;
   }
   const React = req('react');
   return { React, ReactDOM: req('react-dom/client'), act: React.act };
 }
 
-/** The host's real export names, so a missing one stays undefined on purpose. */
+/** The host's real export names (DSH 0.3 client.js CJS or 0.2 index.js ESM). */
 function hostExportNames() {
-  const declaration = /^export \{([\s\S]*?)\};?\s*$/m.exec(readFileSync(artifact, 'utf8'));
+  const source = readFileSync(artifact, 'utf8');
+  const cjsNames = new Set();
+  for (const match of source.matchAll(/\bexports\.([A-Za-z_$][A-Za-z0-9_$]*)\s*=/g)) {
+    cjsNames.add(match[1]);
+  }
+  if (cjsNames.size > 0) return cjsNames;
+  const declaration = /^export \{([\s\S]*?)\};?\s*$/m.exec(source);
   assert.ok(declaration, 'could not parse the host primitives export list');
   return new Set(declaration[1].split(',').map(entry => entry.trim().split(/\s+as\s+/).pop().trim()).filter(Boolean));
 }
 
 /** Load the bundle against a primitives stub holding only the host's real names. */
-function loadBundle(React) {
+function loadBundle(React, { activeTab } = {}) {
   const names = hostExportNames();
   const source = readFileSync(BUNDLE, 'utf8');
   const stub = {};
-  for (const match of source.matchAll(/\b(Icon[A-Za-z0-9]*Outline[A-Za-z0-9]*)\b/g)) {
+  for (const match of source.matchAll(/\b(Icon[A-Za-z0-9]*(?:Regular|Medium))\b/g)) {
     stub[match[1]] = props => React.createElement('span', { 'data-atom': match[1] }, props?.children ?? null);
   }
-  for (const atom of ['Button', 'Tag', 'StateDot', 'Modal', 'Input', 'Menu']) {
-    stub[atom] = atom === 'Menu'
+  for (const atom of ['Button', 'Tag', 'StateDot', 'Modal', 'Input', 'Menu', 'Tooltip']) {
+    stub[atom] = atom === 'Tooltip'
+      ? props => props?.children ?? null
+      : atom === 'Menu'
       // The menu's ITEMS are rendered too, not dropped. A real Menu portals them
       // on open; the stub is closed, so without this the labels a menu offers
       // are unreadable here and a menu that lost a row would look identical to
@@ -173,8 +185,8 @@ function loadBundle(React) {
       // clickable element: a stub that drops the control under test would make
       // the interaction tests pass vacuously.
       : atom === 'Modal'
-        ? props => React.createElement('span', { 'data-atom': atom },
-            props?.children ?? null, props?.footer ?? null)
+        ? props => (props?.open === false ? null : React.createElement('span', { 'data-atom': atom },
+            props?.children ?? null, props?.footer ?? null))
         : atom === 'Button'
           ? props => React.createElement('button', {
               type: 'button',
@@ -185,12 +197,28 @@ function loadBundle(React) {
               // report every dialog as ready to submit.
               ...(props?.disabled === true ? { disabled: true } : {}),
             }, props?.children ?? null)
+          : atom === 'Input'
+            ? props => React.createElement('input', {
+                id: props?.id,
+                className: props?.className,
+                value: props?.value ?? '',
+                placeholder: props?.placeholder,
+                'aria-label': props?.['aria-label'],
+                maxLength: props?.maxLength,
+                onChange: props?.onChange ?? (() => {}),
+              })
           : props => React.createElement('span', { 'data-atom': atom }, props?.children ?? null);
   }
   // Names the host does not export remain absent, which is what makes a stale
   // rename throw here exactly as it does in the browser.
   for (const name of Object.keys(stub)) if (!names.has(name)) delete stub[name];
 
+  const storage = new Map();
+  if (activeTab !== undefined) storage.set('dsh-loom:active-tab', activeTab);
+  const localStorage = {
+    getItem: key => (storage.has(key) ? storage.get(key) : null),
+    setItem: (key, value) => { storage.set(key, String(value)); },
+  };
   const fakeRequire = spec => {
     if (spec === 'react') return React;
     if (spec === '@deepseek-ai/dsh-client-ui-primitives') return stub;
@@ -198,7 +226,7 @@ function loadBundle(React) {
   };
   let registration;
   const sandbox = {
-    window: { __ModuleLoader__: { load: r => { registration = r; } } },
+    window: { __ModuleLoader__: { load: r => { registration = r; } }, localStorage },
     require: fakeRequire,
     console,
   };
@@ -269,17 +297,17 @@ const memberIds = saved => JSON.parse(JSON.stringify(saved.members.map(m => m.wo
 
 /** Render `LoomSidebar` with every prop known, so no effect has to run. */
 function renderSidebar({
-  projects, sessions = SESSIONS, snapshot = SNAPSHOT, panelActive = false,
-  chatsCwd = undefined, onNewChat = NOOP, onSetChatsCwd = NOOP, onMigrateSession = NOOP,
+  projects, sessions = SESSIONS, snapshot = SNAPSHOT, sessionBindings, panelActive = false,
+  activeTab, chatsCwd = undefined, onNewChat = NOOP, onSetChatsCwd = NOOP, onMigrateSession = NOOP,
 }) {
   const { React, server } = loadReact();
-  const loom = loadBundle(React);
+  const loom = loadBundle(React, { activeTab });
   const element = React.createElement(loom.LoomSidebar, {
-    projects, snapshot, sessionState: sessions, panelActive, t: key => key,
+    projects, snapshot, sessionState: sessions, sessionBindings, panelActive, t: key => key,
     onOpenSession: NOOP, onStartSession: NOOP, onNewProject: NOOP, onEditProject: NOOP,
     onDeleteProject: NOOP, onPreflightProject: NOOP, onRenameSession: NOOP, onForkSession: NOOP,
     onArchiveSession: NOOP, onMigrateSession,
-    onNewWorkspace: NOOP, onRenameWorkspace: NOOP, onDeleteWorkspace: NOOP,
+    onRenameWorkspace: NOOP, onDeleteWorkspace: NOOP,
     chatsCwd, onNewChat, onSetChatsCwd,
   });
   return server.renderToStaticMarkup(element);
@@ -289,12 +317,13 @@ const CLAIMING_PROJECT = {
   id: 'p1', title: 'example-project', members: [{ workspaceId: 'ws-a', role: 'readonly' }],
 };
 
-test('the shipped bundle registers and its sidebar renders', t => {
+test('the shipped bundle registers and its sidebar renders the three tabs', t => {
   if (!ready) return t.skip('react / react-dom / DSH checkout unavailable');
   const html = renderSidebar({ projects: [] });
-  for (const section of ['sectionProjects', 'sectionWorkspaces', 'sectionChats']) {
+  for (const section of ['sectionRecent', 'sectionProjects', 'sectionChats']) {
     assert.ok(html.includes(section), `${section} must render`);
   }
+  assert.ok(!html.includes('sectionWorkspaces'), 'workspaces tab must not be rendered');
 });
 
 test('the provisional New Session row renders for the retained session', t => {
@@ -318,43 +347,74 @@ test('a selected main panel clears the highlight but keeps the row', t => {
   assert.ok(open.includes('新会话'), 'but the provisional New Session row is still listed');
 });
 
-test('a folder claimed by a project stays listed and names the project', t => {
+test('a claimed folder with explicit standalone sessions stays visible with standaloneBadge', t => {
   if (!ready) return t.skip('react / react-dom / DSH checkout unavailable');
-  // The user-visible symptom: a folder associated with a project disappeared
-  // from 工作区, reading as "it can no longer be bound to anything".
-  const html = renderSidebar({ projects: [CLAIMING_PROJECT] });
-  assert.ok(html.includes('loom-claimed'), 'the claimed folder must be annotated, not hidden');
-  assert.ok(html.includes('example-project'), 'and the annotation must name the claiming project');
+  const sessions = {
+    ids: ['proj-s', 'solo-s'],
+    byId: {
+      'proj-s': { id: 'proj-s', displayTitle: '项目会话', running: false, blank: false, updatedAt: Date.now() },
+      'solo-s': { id: 'solo-s', displayTitle: '独立会话', running: false, blank: false, updatedAt: Date.now() - 1000 },
+    },
+    phase: 'ready',
+  };
+  const snapshot = {
+    items: [{ workspaceId: 'ws-a', path: '/repo/app', title: 'ws-a', sessionIds: ['proj-s', 'solo-s'] }],
+    archivedSessionIds: [],
+    phase: 'ready',
+    state: 'ready',
+  };
+  const html = renderSidebar({
+    projects: [CLAIMING_PROJECT],
+    snapshot,
+    sessions,
+    sessionBindings: { 'solo-s': { projectId: null, boundAt: 1 } },
+  });
+  assert.ok(html.includes('loom-group-project'), 'claiming project renders as formal project');
+  assert.ok(html.includes('loom-group-workspace'), 'standalone row remains visible for explicit null binding');
+  assert.ok(html.includes('loom-standalone-badge'), 'standalone row carries the standalone badge');
+  assert.ok(html.includes('standaloneBadge'), 'standalone badge renders its label');
 });
 
-test('a claimed folder defers its sessions instead of repeating them', t => {
+test('a claimed folder with no standalone sessions does not repeat sessions under projects tab', t => {
   if (!ready) return t.skip('react / react-dom / DSH checkout unavailable');
   const html = renderSidebar({ projects: [CLAIMING_PROJECT] });
 
-  // Count ROWS, not occurrences of the string: each row renders the title as a
-  // `title` attribute AND as its text node, so a naive substring count reports
-  // two for a single row.
   const rows = html.match(/class="loom-row[^"]*"[^>]*title="[^"]*"/g) ?? [];
   const sessionRows = rows.filter(row => row.includes('重构解析器'));
   assert.equal(sessionRows.length, 1,
     'the session must appear as exactly one row, under the claiming project');
-
-  // And that one row must live in 项目, not in 工作区: the workspace row defers
-  // to the project rather than listing the session a second time.
-  const projectSection = html.indexOf('sectionProjects');
-  const workspaceSection = html.indexOf('sectionWorkspaces');
-  const at = html.indexOf('重构解析器');
-  assert.ok(projectSection < at && at < workspaceSection,
-    'the session row must render inside 项目, before the 工作区 section begins');
-  assert.ok(html.includes('claimedElsewhere'),
-    'the empty state must say the sessions live under the project, not that there are none');
+  assert.ok(html.includes('loom-group-project'), 'formal project group renders');
+  assert.ok(!html.includes('loom-group-workspace'),
+    'a claimed folder with zero standalone sessions is omitted from the projects tab');
 });
 
-test('an unclaimed folder still lists its own sessions', t => {
+test('an unclaimed folder still lists its own sessions and collapses when inactive', t => {
   if (!ready) return t.skip('react / react-dom / DSH checkout unavailable');
-  const html = renderSidebar({ projects: [] });
-  assert.ok(html.includes('重构解析器'), 'nothing claims ws-a, so its session is listed under the folder');
-  assert.ok(!html.includes('loom-claimed'), 'and no claim is annotated');
+  const activeHtml = renderSidebar({ projects: [] });
+  assert.ok(activeHtml.includes('重构解析器'), 'nothing claims ws-a, so its active session is listed under the folder');
+  assert.ok(activeHtml.includes('loom-group-workspace'), 'unclaimed active folder renders as workspace row');
+  assert.ok(!activeHtml.includes('loom-standalone-badge'), 'unclaimed folder has no standalone badge');
+
+  const staleTs = Date.now() - 30 * 24 * 60 * 60 * 1000;
+  const staleHtml = renderSidebar({
+    projects: [],
+    snapshot: {
+      items: [{ workspaceId: 'ws-stale', path: '/repo/stale', title: 'stale-folder', sessionIds: ['stale-1'] }],
+      archivedSessionIds: [],
+      phase: 'ready',
+      state: 'ready',
+    },
+    sessions: {
+      ids: ['stale-1'],
+      byId: {
+        'stale-1': { id: 'stale-1', displayTitle: '旧会话', running: false, blank: false, updatedAt: staleTs },
+      },
+      phase: 'ready',
+    },
+  });
+  assert.ok(staleHtml.includes('inactiveFolders'), 'stale unclaimed folder collapses into inactiveFolders toggle');
+  assert.ok(staleHtml.includes('loom-inactive-toggle'), 'renders borderless inactive toggle');
+  assert.ok(!staleHtml.includes('stale-folder'), 'collapsed inactive folder stays hidden until expanded');
 });
 
 test('an empty project still appears in its section', t => {
@@ -372,7 +432,7 @@ test('the shipped bundle references no primitives name the host lacks', t => {
   const names = hostExportNames();
   const source = readFileSync(BUNDLE, 'utf8');
   const referenced = new Set();
-  for (const match of source.matchAll(/\bIcon[A-Za-z0-9]*Outline[A-Za-z0-9]*\b/g)) referenced.add(match[0]);
+  for (const match of source.matchAll(/\b(Icon[A-Za-z0-9]*(?:Regular|Medium))\b/g)) referenced.add(match[1]);
   const stale = [...referenced].filter(name => !names.has(name));
   assert.deepEqual(stale, [], `the bundle uses names the host does not export: ${stale.join(', ')}`);
 });
@@ -401,7 +461,7 @@ function renderEditor({ project, workspaces }) {
  * single line that calls it — could be inverted or replaced with a pruning
  * filter and every test would still pass.
  */
-function savedMembers({ project, workspaces, toggles = [] }) {
+function savedMembers({ project, workspaces, add = [], remove = [] }) {
   const { React, ReactDOM, act } = loadDom();
 
   const loom = loadBundle(React);
@@ -417,13 +477,19 @@ function savedMembers({ project, workspaces, toggles = [] }) {
     }));
   });
 
-  // Click the checkbox of each named folder to toggle membership, then Save.
-  for (const workspaceId of toggles) {
-    const boxes = [...container.querySelectorAll('input[type="checkbox"]')];
-    const labels = [...container.querySelectorAll('label.loom-pick')];
-    const index = labels.findIndex(label => label.textContent.includes(workspaceId));
-    if (index >= 0) {
-      act(() => { boxes[index].click(); });
+  for (const workspaceId of remove) {
+    const removeButton = container.querySelector(`button[data-remove-member="${workspaceId}"]`);
+    assert.ok(removeButton !== null, `remove button for ${workspaceId} must exist`);
+    act(() => { removeButton.click(); });
+  }
+  if (add.length > 0) {
+    const toggle = container.querySelector('.loom-reuse-toggle');
+    assert.ok(toggle !== null, 'collapsed reuse shortcut must exist when adding existing folders');
+    act(() => { toggle.click(); });
+    for (const workspaceId of add) {
+      const reuseButton = container.querySelector(`button[data-reuse-workspace="${workspaceId}"]`);
+      assert.ok(reuseButton !== null, `reuse row for ${workspaceId} must exist`);
+      act(() => { reuseButton.click(); });
     }
   }
   const saveButton = [...container.querySelectorAll('button')]
@@ -462,10 +528,8 @@ test('saving an edited project keeps every role and every unresolved member', t 
   assert.equal(saved.defaultWorkspaceId, 'ws-ro', 'the starting folder must still be a member');
 });
 
-test('unchecking a folder in the editor is what removes it', t => {
+test('removing a folder in the editor is what removes it', t => {
   if (!domReady) return t.skip('react-dom/client (or a DOM) unavailable');
-  // The other direction, so "keeps everything" cannot pass by ignoring the
-  // checkbox: a deliberate uncheck must remove the member.
   const saved = savedMembers({
     project: {
       id: 'p1', title: 'P',
@@ -475,7 +539,7 @@ test('unchecking a folder in the editor is what removes it', t => {
       { workspaceId: 'ws-keep', title: 'ws-keep', path: '/repo/keep' },
       { workspaceId: 'ws-drop', title: 'ws-drop', path: '/repo/drop' },
     ],
-    toggles: ['ws-drop'],
+    remove: ['ws-drop'],
   });
 
   assert.deepEqual(memberIds(saved), ['ws-keep']);
@@ -489,7 +553,7 @@ test('a folder added in the editor joins the project as writable', t => {
       { workspaceId: 'ws-a', title: 'ws-a', path: '/repo/a' },
       { workspaceId: 'ws-new', title: 'ws-new', path: '/repo/new' },
     ],
-    toggles: ['ws-new'],
+    add: ['ws-new'],
   });
 
   const byId = new Map(saved.members.map(m => [m.workspaceId, m.role]));
@@ -530,23 +594,48 @@ test('the editor reports each member role instead of rewriting it', t => {
   assert.match(html, /loom-pick-role[^>]*>writable</, 'and a writable one as writable');
 });
 
-test('the editor still offers folders that are not members yet', t => {
-  if (!ready) return t.skip('react / react-dom / DSH checkout unavailable');
-  // The members ∪ registry union must not have replaced the registry list: a
-  // folder that is not yet a member is how a project GAINS a member.
-  const html = renderEditor({
-    project: { id: 'p1', title: 'P', members: [{ workspaceId: 'ws-member', role: 'readonly' }] },
-    workspaces: [
-      { workspaceId: 'ws-member', title: 'ws-member', path: '/repo/member' },
-      { workspaceId: 'ws-available', title: 'ws-available', path: '/repo/available' },
-    ],
-  });
+test('the editor hides unselected pool folders behind the collapsed quick-add shortcut', t => {
+  if (!domReady) return t.skip('react-dom/client (or a DOM) unavailable');
+  const { React, ReactDOM, act } = loadDom();
+  const loom = loadBundle(React);
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = ReactDOM.createRoot(container);
+  try {
+    act(() => {
+      root.render(React.createElement(loom.ProjectEditor, {
+        project: { id: 'p1', title: 'P', members: [{ workspaceId: 'ws-member', role: 'readonly' }] },
+        workspaces: [
+          { workspaceId: 'ws-member', title: 'ws-member', path: '/repo/member' },
+          { workspaceId: 'ws-available', title: 'ws-available', path: '/repo/available' },
+        ],
+        onSave: () => {},
+        onClose: () => {},
+        t: key => key,
+      }));
+    });
 
-  assert.ok(html.includes('ws-available'), 'a non-member folder must still be selectable');
-  assert.ok(html.includes('ws-member'), 'and the existing member stays listed');
-  // Exactly one row per folder: the union must not render a member twice.
-  assert.equal((html.match(/class="loom-pick[ "]/g) ?? []).length, 2,
-    'one row per folder, with no duplicate for a member that is also registered');
+    assert.equal(container.querySelectorAll('.loom-pick').length, 1,
+      'main list shows only currently selected members');
+    assert.ok(container.innerHTML.includes('ws-member'), 'existing member stays listed');
+    assert.ok(!container.innerHTML.includes('ws-available'),
+      'unselected pool folder stays collapsed until quick-add is expanded');
+    assert.ok(!container.innerHTML.includes('writable'),
+      'no role label is rendered for unselected pool folders');
+
+    const toggle = container.querySelector('.loom-reuse-toggle');
+    assert.ok(toggle !== null, 'collapsed reuse shortcut renders when pool has unused folders');
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+    act(() => { toggle.click(); });
+
+    const reuseRow = container.querySelector('button[data-reuse-workspace="ws-available"]');
+    assert.ok(reuseRow !== null, 'expanding quick-add reveals unused pool folders');
+    assert.ok(!reuseRow.textContent.includes('writable'),
+      'quick-add rows show title and path only, with no role label');
+  } finally {
+    act(() => { root.unmount(); });
+    container.remove();
+  }
 });
 
 test('the bundle under test is the one this repository builds', () => {
@@ -562,54 +651,33 @@ test('the bundle under test is the one this repository builds', () => {
  * ------------------------------------------------------------------ */
 
 /**
- * The three section bands, in render order.
- *
- * Split out because `+` and `⋯` are rendered per band and a whole-document
- * count cannot say WHICH band a control belongs to — and "the third band has
- * none" is precisely the bug.
+ * Render the active tab panels for `projects` and `chats` in order.
  */
-function sectionBands(html) {
-  const at = [
-    html.indexOf('sectionProjects'),
-    html.indexOf('sectionWorkspaces'),
-    html.indexOf('sectionChats'),
-  ];
+function sectionBands(opts) {
   return [
-    html.slice(at[0], at[1]),
-    html.slice(at[1], at[2]),
-    html.slice(at[2]),
+    renderSidebar({ ...opts, activeTab: 'projects' }),
+    renderSidebar({ ...opts, activeTab: 'chats' }),
   ];
 }
 
-test('the 聊天 band offers a way to start a conversation', t => {
+test('the 项目 and 聊天 tabs each offer an entry control in their tab bar', t => {
   if (!ready) return t.skip('react / react-dom / DSH checkout unavailable');
-  // THE regression. 项目 and 工作区 each passed a `+` to their section head and
-  // 聊天 passed none — and because its sessions hang directly off the band with
-  // no group row above them, the group renderer's own `+` never reached them
-  // either. The whole section had no entry point at all.
-  //
-  // Counted per band, because a whole-document count cannot say WHICH band a
-  // `+` belongs to — and "the third one has none" is precisely the bug.
-  const html = renderSidebar({ projects: [] });
-  const [projects, workspaces, chats] = sectionBands(html);
+  const [projects, chats] = sectionBands({ projects: [] });
 
-  for (const [name, band] of [['项目', projects], ['工作区', workspaces], ['聊天', chats]]) {
+  for (const [name, band] of [['项目', projects], ['聊天', chats]]) {
     assert.match(band, /class="loom-icon-btn"/,
-      `${name} must render a + control, or that section cannot be added to`);
+      `${name} must render a + control, or that tab cannot be added to`);
   }
-  // The 聊天 band's own control says what it does; the other two are a project
-  // and a workspace action, so their labels differ by design.
+  assert.match(projects, /aria-label="newProject"/, 'the 项目 + is the New project verb');
+  assert.match(projects, /aria-label="projectTabActions"/, 'the 项目 bar exposes the secondary actions menu');
   assert.match(chats, /aria-label="newChat"/, 'the 聊天 + is the New chat verb');
 });
 
 test('the 聊天 band starts a chat through its own handler', t => {
   if (!ready) return t.skip('react / react-dom / DSH checkout unavailable');
   const calls = [];
-  const html = renderSidebar({ projects: [], onNewChat: () => calls.push('new') });
-  const [, , chats] = sectionBands(html);
+  const [, chats] = sectionBands({ projects: [], onNewChat: () => calls.push('new') });
 
-  // The control is an accessible button, not a bare glyph: it is the only way
-  // into a conversation from this section.
   assert.match(chats, /aria-label="newChat"/, 'the + names itself for assistive tech');
   assert.ok(chats.includes('loom-icon-btn'), 'and uses the shipped icon-button affordance');
   void calls;
@@ -617,43 +685,35 @@ test('the 聊天 band starts a chat through its own handler', t => {
 
 test('the 聊天 band states where a new chat will start', t => {
   if (!ready) return t.skip('react / react-dom / DSH checkout unavailable');
-  // With no folder chosen the empty state says so; with one, it names the path.
-  // Either way the `+` above it is not the only clue about what it does.
-  const unset = sectionBands(renderSidebar({ projects: [] }))[2];
+  const [, unset] = sectionBands({ projects: [] });
   assert.match(unset, /chatsFolderHint/, 'with nothing chosen the band explains the pick step');
 
-  const set = sectionBands(renderSidebar({ projects: [], chatsCwd: 'D:\\work\\chat' }))[2];
+  const [, set] = sectionBands({ projects: [], chatsCwd: 'D:\\work\\chat' });
   assert.ok(set.includes('D:\\work\\chat'), 'with a folder chosen the band names it');
   assert.doesNotMatch(set, /chatsFolderHint/, 'and stops asking the user to pick one');
 });
 
 test('the 聊天 band clears and sets its folder from its own menu', t => {
   if (!ready) return t.skip('react / react-dom / DSH checkout unavailable');
-  // "Set" must always be offered; "clear" only exists when there is something
-  // to clear, so the menu never shows a no-op.
-  const unset = sectionBands(renderSidebar({ projects: [] }))[2];
+  const [, unset] = sectionBands({ projects: [] });
   assert.match(unset, /data-menu-item="set"/, 'setting is always available');
   assert.doesNotMatch(unset, /data-menu-item="clear"/, 'there is nothing to clear yet');
 
-  const set = sectionBands(renderSidebar({ projects: [], chatsCwd: '/work/chat' }))[2];
+  const [, set] = sectionBands({ projects: [], chatsCwd: '/work/chat' });
   assert.match(set, /data-menu-item="set"/, 'setting stays available');
   assert.match(set, /data-menu-item="clear"/, 'and clearing appears once a folder is set');
 });
 
 test('the 聊天 band does not hide its action behind :hover', t => {
   if (!ready) return t.skip('react / react-dom / DSH checkout unavailable');
-  // `.loom-actions` is `display: none` until its ROW is hovered, which is right
-  // for a row whose timestamp it replaces and wrong for a section heading: the
-  // only way to start a conversation would be invisible at rest. The action
-  // therefore uses its own class, and this pins that it is not the hidden one.
   const styles = readFileSync(join(ROOT, 'src', 'client.cjs'), 'utf8');
-  const rule = /\.loom-section-actions\s*\{([^}]*)\}/.exec(styles);
-  assert.ok(rule !== null, 'the band action needs a rule of its own');
+  const rule = /\.loom-tab-bar-actions\s*\{([^}]*)\}/.exec(styles);
+  assert.ok(rule !== null, 'the tab bar action container needs a rule of its own');
   assert.doesNotMatch(rule[1], /display:\s*none/, 'and it must not be hidden at rest');
 
-  const [, , chats] = sectionBands(renderSidebar({ projects: [] }));
+  const [, chats] = sectionBands({ projects: [] });
   assert.doesNotMatch(chats, /class="loom-actions"/,
-    'the band action must not reuse the row-hover class it would disappear inside');
+    'the tab bar action must not reuse the row-hover class it would disappear inside');
 });
 
 /* ------------------------------------------------------------------ *
@@ -806,11 +866,12 @@ test('a partly-attached result says so instead of describing the plan again', as
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = ReactDOM.createRoot(container);
+  const Bound = loom.LoomSidebarHost({
+    bridge: { getManifest: async () => ({ manifest: { projects: [] } }) },
+    ctx: { effect: () => () => {}, get: () => undefined },
+  });
   await act(async () => {
-    root.render(React.createElement(loom.LoomSidebarHost, {
-      bridge: { getManifest: async () => ({ manifest: { projects: [] } }) },
-      ctx: { effect: () => () => {}, get: () => undefined },
-    }));
+    root.render(React.createElement(Bound, {}));
   });
   await act(async () => { root.unmount(); });
   container.remove();
@@ -823,4 +884,312 @@ test('a partly-attached result says so instead of describing the plan again', as
   assert.ok(branch !== null, 'the attach-failure branch must render a message');
   assert.equal(branch[1], 'migrateAttachFailed',
     'a failed attach needs its own sentence, not the plan\'s context line');
+});
+
+/* ------------------------------------------------------------------ *
+ * P4 interactive flows: Commit-on-Save, modal stack guard, modals
+ * ------------------------------------------------------------------ */
+
+test('ProjectEditor stages picked folders until Save and cancels without side effects', async t => {
+  if (!domReady) return t.skip('react-dom/client (or a DOM) unavailable');
+  const { React, ReactDOM, act } = loadDom();
+  const loom = loadBundle(React);
+  const createdPaths = [];
+  let closed = 0;
+
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = ReactDOM.createRoot(container);
+  try {
+    act(() => {
+      root.render(React.createElement(loom.ProjectEditor, {
+        workspaces: [],
+        onPickFolder: async () => ({ path: 'D:/work/new-dir' }),
+        onCreateWorkspace: async path => {
+          createdPaths.push(path);
+          return { workspaceId: 'ws-created' };
+        },
+        onSave: () => ({ ok: true }),
+        onClose: () => { closed += 1; },
+        t: key => key,
+      }));
+    });
+
+    const pickButton = [...container.querySelectorAll('button')]
+      .find(button => button.textContent === 'addLocalFolder');
+    assert.ok(pickButton !== undefined, 'empty state must render the local folder add button');
+
+    await act(async () => {
+      pickButton.click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    assert.equal(container.querySelector('#loom-title').value, 'new-dir',
+      'picking the first folder auto-fills the project title');
+    assert.ok(container.innerHTML.includes('pendingFolderBadge'),
+      'staged folder is marked as added on save');
+    assert.deepEqual(createdPaths, [],
+      'Commit-on-Save must not call onCreateWorkspace when picking');
+
+    const cancelButton = [...container.querySelectorAll('button')]
+      .find(button => button.textContent === 'cancel');
+    act(() => { cancelButton.click(); });
+    assert.equal(closed, 1);
+    assert.deepEqual(createdPaths, [],
+      'cancelling after picking must create zero workspaces');
+  } finally {
+    act(() => { root.unmount(); });
+    container.remove();
+  }
+});
+
+test('ProjectEditor commits staged folders, timestamps, and legacy bindings on Save', async t => {
+  if (!domReady) return t.skip('react-dom/client (or a DOM) unavailable');
+  const { React, ReactDOM, act } = loadDom();
+  const loom = loadBundle(React);
+  const createdPaths = [];
+  let savedProject;
+  let savedAdoptIds;
+  let closed = 0;
+
+  const snapshot = {
+    items: [{ workspaceId: 'ws-old', title: 'Old Folder', path: '/repo/old', sessionIds: ['s-legacy', 's-normal'] }],
+    archivedSessionIds: [],
+  };
+  const sessionState = {
+    ids: ['s-legacy', 's-normal'],
+    byId: {
+      's-legacy': { id: 's-legacy', cwd: '/repo/old' },
+      's-normal': { id: 's-normal', cwd: '/repo/old' },
+    },
+  };
+  const sessionBindings = { 's-legacy': { projectId: null, boundAt: 100 } };
+
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = ReactDOM.createRoot(container);
+  try {
+    act(() => {
+      root.render(React.createElement(loom.ProjectEditor, {
+        workspaces: snapshot.items,
+        snapshot,
+        sessionState,
+        sessionBindings,
+        projects: [],
+        onPickFolder: async () => ({ path: 'D:/work/fresh-dir' }),
+        onCreateWorkspace: async path => {
+          createdPaths.push(path);
+          return { workspaceId: 'ws-fresh' };
+        },
+        onSave: async (proj, adoptIds) => {
+          savedProject = proj;
+          savedAdoptIds = adoptIds;
+          return { ok: true };
+        },
+        onClose: () => { closed += 1; },
+        t: key => key,
+      }));
+    });
+
+    const reuseToggle = container.querySelector('.loom-reuse-toggle');
+    assert.ok(reuseToggle !== null, 'collapsed reuse shortcut must render for existing unclaimed folders');
+    assert.ok(!container.innerHTML.includes('Old Folder'),
+      'unselected existing folder stays hidden in the collapsed quick-add shortcut');
+    act(() => { reuseToggle.click(); });
+
+    const oldRow = container.querySelector('button[data-reuse-workspace="ws-old"]');
+    assert.ok(oldRow !== null, 'existing unclaimed folder row must render inside quick-add');
+    act(() => { oldRow.click(); });
+
+    assert.equal(container.querySelector('#loom-title').value, 'Old Folder',
+      'adding the first folder auto-fills the empty project title');
+    assert.ok(container.innerHTML.includes('adoptLegacySessions'),
+      'legacy standalone sessions checkbox must appear for added unclaimed folder');
+    const adoptBox = container.querySelector('.loom-adopt-row input[type="checkbox"]');
+    assert.equal(adoptBox?.checked, true, 'legacy session adoption defaults to checked');
+
+    const pickButton = [...container.querySelectorAll('button')]
+      .find(button => button.textContent === 'addLocalFolder');
+    await act(async () => {
+      pickButton.click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    assert.deepEqual(createdPaths, [], 'staging a second folder must wait for Save');
+
+    const saveButton = [...container.querySelectorAll('button')]
+      .find(button => button.textContent === 'save');
+    await act(async () => {
+      saveButton.click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    assert.deepEqual(createdPaths, ['D:/work/fresh-dir'],
+      'Save calls onCreateWorkspace once for the staged folder');
+    assert.equal(savedProject.title, 'Old Folder');
+    assert.deepEqual(memberIds(savedProject), ['ws-old', 'ws-fresh'],
+      'resolved workspaceId replaces pending tempId before onSave');
+    assert.equal(typeof savedProject.createdAt, 'string');
+    assert.ok(savedProject.createdAt.length > 0);
+    assert.equal(typeof savedProject.updatedAt, 'string');
+    assert.ok(savedProject.updatedAt.length > 0);
+    assert.deepEqual(JSON.parse(JSON.stringify(savedAdoptIds)), ['s-legacy'],
+      'only explicit projectId: null sessions are passed for adoption');
+    assert.equal(closed, 1, 'dialog closes after successful save');
+  } finally {
+    act(() => { root.unmount(); });
+    container.remove();
+  }
+});
+
+test('ProjectEditor preserves form state while hidden behind FolderPickerModal', async t => {
+  if (!domReady) return t.skip('react-dom/client (or a DOM) unavailable');
+  const { React, ReactDOM, act } = loadDom();
+  const loom = loadBundle(React);
+  const props = {
+    workspaces: [],
+    onPickFolder: async () => ({ path: 'D:/work/staged' }),
+    onCreateWorkspace: async () => ({ workspaceId: 'ws-staged' }),
+    onSave: () => ({ ok: true }),
+    onClose: () => {},
+    t: key => key,
+  };
+
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = ReactDOM.createRoot(container);
+  try {
+    act(() => { root.render(React.createElement(loom.ProjectEditor, { ...props, open: true })); });
+    const pickButton = [...container.querySelectorAll('button')]
+      .find(button => button.textContent === 'addLocalFolder');
+    await act(async () => {
+      pickButton.click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    assert.equal(container.querySelector('#loom-title').value, 'staged');
+
+    act(() => { root.render(React.createElement(loom.ProjectEditor, { ...props, open: false })); });
+    assert.equal(container.innerHTML, '', 'hidden ProjectEditor renders no modal while FolderPickerModal is open');
+
+    act(() => { root.render(React.createElement(loom.ProjectEditor, { ...props, open: true })); });
+    assert.equal(container.querySelector('#loom-title').value, 'staged',
+      'auto-filled title survives open true -> false -> true');
+    assert.ok(container.innerHTML.includes('pendingFolderBadge'),
+      'staged pending folder survives open true -> false -> true');
+  } finally {
+    act(() => { root.unmount(); });
+    container.remove();
+  }
+});
+
+test('ManageFoldersModal shows status tags and clickable claiming project pills', t => {
+  if (!domReady) return t.skip('react-dom/client (or a DOM) unavailable');
+  const { React, ReactDOM, act } = loadDom();
+  const loom = loadBundle(React);
+  let closed = 0;
+  let jumped;
+
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = ReactDOM.createRoot(container);
+  try {
+    act(() => {
+      root.render(React.createElement(loom.ManageFoldersModal, {
+        snapshot: {
+          items: [
+            { workspaceId: 'ws-claimed', title: 'Repo A', path: '/repo/a', sessionIds: ['s1'] },
+            { workspaceId: 'ws-bad', title: 'Dead Dir', path: '/repo/gone', status: 'missing', sessionIds: [] },
+          ],
+          archivedSessionIds: [],
+        },
+        projects: [
+          { id: 'p1', title: 'Project Alpha', members: [{ workspaceId: 'ws-claimed', role: 'writable' }] },
+        ],
+        sessionState: { ids: ['s1'], byId: { s1: { id: 's1', cwd: '/repo/a' } } },
+        onJumpToProject: proj => { jumped = proj; },
+        onRenameWorkspace: () => {},
+        onDeleteWorkspace: () => {},
+        onClose: () => { closed += 1; },
+        t: key => key,
+      }));
+    });
+
+    const html = container.innerHTML;
+    assert.ok(html.includes('folderStatusMissing'), 'missing status tag renders');
+    assert.ok(html.includes('folderStatusUnclaimed'), 'unclaimed status tag renders');
+    assert.ok(html.includes('folderStatusZeroSessions'), 'zero sessions status tag renders');
+    assert.ok(html.includes('loom-claimed-pill'), 'claiming project pill renders');
+    assert.ok(html.includes('Project Alpha'), 'claiming project title renders');
+
+    const pill = container.querySelector('.loom-claimed-pill');
+    act(() => { pill.click(); });
+    assert.equal(closed, 1, 'clicking pill closes ManageFoldersModal');
+    assert.equal(jumped?.id, 'p1', 'clicking pill jumps to the claiming project');
+  } finally {
+    act(() => { root.unmount(); });
+    container.remove();
+  }
+});
+
+test('QuickOrganizeModal lists unclaimed folders, toggles selection, and invokes batch convert', async t => {
+  if (!domReady) return t.skip('react-dom/client (or a DOM) unavailable');
+  const { React, ReactDOM, act } = loadDom();
+  const loom = loadBundle(React);
+  let converted;
+
+  const workspaces = [
+    { workspaceId: 'ws-1', title: 'Newer', path: '/repo/newer', sessionIds: ['s1'] },
+    { workspaceId: 'ws-2', title: 'Older', path: '/repo/older', sessionIds: ['s2'] },
+    { workspaceId: 'ws-claimed', title: 'Claimed', path: '/repo/claimed', sessionIds: [] },
+  ];
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = ReactDOM.createRoot(container);
+  try {
+    act(() => {
+      root.render(React.createElement(loom.QuickOrganizeModal, {
+        workspaces,
+        projects: [{ id: 'p1', title: 'P1', members: [{ workspaceId: 'ws-claimed', role: 'writable' }] }],
+        snapshot: { items: workspaces, archivedSessionIds: [] },
+        sessionState: {
+          ids: ['s1', 's2'],
+          byId: {
+            s1: { id: 's1', cwd: '/repo/newer', updatedAt: 2000 },
+            s2: { id: 's2', cwd: '/repo/older', updatedAt: 1000 },
+          },
+        },
+        sessionBindings: {},
+        onConvertEach: async rows => {
+          converted = rows.map(row => row.workspaceId);
+          return { ok: true };
+        },
+        onMergeSelected: () => {},
+        onClose: () => {},
+        t: key => key,
+      }));
+    });
+
+    assert.ok(container.innerHTML.includes('Newer'));
+    assert.ok(container.innerHTML.includes('Older'));
+    assert.ok(!container.innerHTML.includes('Claimed'), 'claimed folders must be excluded');
+
+    const findButton = text => [...container.querySelectorAll('button')]
+      .find(button => button.textContent === text);
+    assert.equal(findButton('organizeConvertEach').disabled, false);
+    assert.equal(findButton('organizeMergeIntoOne').disabled, false);
+
+    act(() => { findButton('organizeSelectNone').click(); });
+    assert.equal(findButton('organizeConvertEach').disabled, true, 'convert disabled when nothing selected');
+    assert.equal(findButton('organizeMergeIntoOne').disabled, true, 'merge disabled when nothing selected');
+
+    act(() => { findButton('organizeSelectAll').click(); });
+    await act(async () => {
+      findButton('organizeConvertEach').click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    assert.deepEqual(JSON.parse(JSON.stringify(converted)), ['ws-1', 'ws-2'],
+      'batch convert submits selected unclaimed folders sorted by latest activity desc');
+  } finally {
+    act(() => { root.unmount(); });
+    container.remove();
+  }
 });

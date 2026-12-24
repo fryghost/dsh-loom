@@ -101,6 +101,43 @@ async function setBinding(filePath, sessionId, projectId, now = () => Date.now()
   });
 }
 
+function validateBindingEntry(entry) {
+  if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+    throw new TypeError('binding entry must be an object');
+  }
+  const sessionId = typeof entry.sessionId === 'string' ? entry.sessionId.trim() : '';
+  if (sessionId.length === 0) throw new TypeError('sessionId is required');
+  const { projectId } = entry;
+  if (projectId === undefined || projectId === '') {
+    return { sessionId, projectId: undefined };
+  }
+  if (projectId === null) {
+    return { sessionId, projectId: null };
+  }
+  if (typeof projectId === 'string' && projectId.trim().length > 0) {
+    return { sessionId, projectId: projectId.trim() };
+  }
+  throw new TypeError('projectId must be a string, null, or undefined');
+}
+
+async function setBindingsBatch(filePath, entries, now = () => Date.now()) {
+  if (!Array.isArray(entries)) throw new TypeError('entries must be an array');
+  const normalizedEntries = entries.map(validateBindingEntry);
+  if (normalizedEntries.length === 0) return loadBindings(filePath);
+  return enqueue(filePath, async () => {
+    const current = await loadBindings(filePath);
+    const next = { ...current.bindings };
+    for (const { sessionId, projectId } of normalizedEntries) {
+      if (projectId === undefined) {
+        delete next[sessionId];
+      } else {
+        next[sessionId] = { projectId, boundAt: now() };
+      }
+    }
+    return saveBindingsAtomic(filePath, next);
+  });
+}
+
 async function pruneProjectBindings(filePath, deletedProjectIds) {
   const targets = new Set((deletedProjectIds || []).filter(id => typeof id === 'string' && id.length > 0));
   if (targets.size === 0) return { removed: 0, path: filePath };
@@ -128,4 +165,5 @@ export {
   normalizeBindings,
   pruneProjectBindings,
   setBinding,
+  setBindingsBatch,
 };

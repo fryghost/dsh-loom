@@ -109,3 +109,48 @@ test('reuses a cold transcript until storage revision or live state changes', as
   assert.equal((await find('live input')).items.length, 1);
   assert.equal(reads, 3);
 });
+
+test('isolates shared-folder sessions across projects using sessionBindings', async () => {
+  const sharedCwd = 'D:/shared';
+  const records = [
+    record('bound-a', 40, sharedCwd),
+    record('solo', 30, sharedCwd),
+    record('legacy', 20, sharedCwd),
+    record('stale-bound', 10, sharedCwd),
+  ];
+  const histories = new Map(records.map(({ header }) => [header.id, [user(1, keyword)]]));
+  const env = {
+    queryService: {
+      listSessions: async () => records,
+      readSession: async id => ({ events: histories.get(id) }),
+    },
+    projects: [
+      { id: 'proj-a', title: 'Project A', members: [{ workspaceId: 'ws-shared' }] },
+      { id: 'proj-b', title: 'Project B', members: [{ workspaceId: 'ws-shared' }] },
+    ],
+    paths: { 'ws-shared': sharedCwd },
+    archivedIds: [],
+    sessionBindings: {
+      'bound-a': { projectId: 'proj-a', boundAt: 40 },
+      solo: { projectId: null, boundAt: 30 },
+      'stale-bound': { projectId: 'deleted-project', boundAt: 10 },
+    },
+  };
+
+  const inA = await searchSessionPage(env, { text: keyword, scope: 'mine', projectId: 'proj-a' });
+  assert.deepEqual(inA.items.map(item => item.id), ['bound-a', 'legacy', 'stale-bound']);
+  assert.deepEqual(inA.items[0].projects, ['Project A']);
+  assert.deepEqual(inA.items[1].projects, ['Project A', 'Project B']);
+
+  const inB = await searchSessionPage(env, { text: keyword, scope: 'mine', projectId: 'proj-b' });
+  assert.deepEqual(inB.items.map(item => item.id), ['legacy', 'stale-bound']);
+
+  const all = await searchSessionPage(env, { text: keyword, scope: 'mine' });
+  const byId = Object.fromEntries(all.items.map(item => [item.id, item.projects]));
+  assert.deepEqual(byId, {
+    'bound-a': ['Project A'],
+    solo: [],
+    legacy: ['Project A', 'Project B'],
+    'stale-bound': ['Project A', 'Project B'],
+  });
+});

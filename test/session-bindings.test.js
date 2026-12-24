@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -8,6 +8,7 @@ import {
   defaultBindingsPath,
   loadBindings,
   setBinding,
+  setBindingsBatch,
   pruneProjectBindings,
 } from '../src/host/session-bindings-store.js';
 import { createProjectContextMiddleware } from '../src/host/context-injector.js';
@@ -61,6 +62,66 @@ test('session-bindings store: corrupt JSON degrades safely to empty bindings', a
     const loaded = await loadBindings(filePath);
     assert.equal(loaded.corrupted, true);
     assert.deepEqual(loaded.bindings, {});
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('session-bindings store: setBindingsBatch atomically updates string/null/undefined/empty entries', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'loom-bindings-batch-'));
+  try {
+    const filePath = defaultBindingsPath(dir);
+    await setBinding(filePath, 'keep', 'proj-existing', () => 10);
+    await setBinding(filePath, 'drop-undef', 'proj-old', () => 11);
+    await setBinding(filePath, 'drop-empty', 'proj-old', () => 12);
+
+    let tick = 100;
+    const saved = await setBindingsBatch(filePath, [
+      { sessionId: ' s-proj ', projectId: ' proj-a ' },
+      { sessionId: 's-null', projectId: null },
+      { sessionId: 'drop-undef', projectId: undefined },
+      { sessionId: 'drop-empty', projectId: '' },
+      { sessionId: 's-dup', projectId: 'proj-first' },
+      { sessionId: 's-dup', projectId: 'proj-last' },
+    ], () => tick++);
+
+    assert.deepEqual(saved.bindings, {
+      keep: { projectId: 'proj-existing', boundAt: 10 },
+      's-proj': { projectId: 'proj-a', boundAt: 100 },
+      's-null': { projectId: null, boundAt: 101 },
+      's-dup': { projectId: 'proj-last', boundAt: 103 },
+    });
+    const reloaded = await loadBindings(filePath);
+    assert.deepEqual(reloaded.bindings, saved.bindings);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('session-bindings store: setBindingsBatch treats empty batch as a no-op and rejects invalid entries', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'loom-bindings-batch-err-'));
+  try {
+    const filePath = defaultBindingsPath(dir);
+    const emptyOnMissing = await setBindingsBatch(filePath, []);
+    assert.deepEqual(emptyOnMissing.bindings, {});
+    await assert.rejects(access(filePath));
+
+    await setBinding(filePath, 's-keep', 'proj-keep', () => 42);
+    const emptyOnExisting = await setBindingsBatch(filePath, []);
+    assert.deepEqual(emptyOnExisting.bindings, { 's-keep': { projectId: 'proj-keep', boundAt: 42 } });
+
+    await assert.rejects(setBindingsBatch(filePath, 'not-an-array'), TypeError);
+    await assert.rejects(setBindingsBatch(filePath, [null]), TypeError);
+    await assert.rejects(setBindingsBatch(filePath, [{ sessionId: '   ', projectId: 'proj-a' }]), TypeError);
+    await assert.rejects(setBindingsBatch(filePath, [
+      { sessionId: 's-valid', projectId: 'proj-a' },
+      { sessionId: 's-bad', projectId: 123 },
+    ]), TypeError);
+    await assert.rejects(setBindingsBatch(filePath, [{ sessionId: 's-ws', projectId: '   ' }]), TypeError);
+
+    // Failed validation must leave existing bindings completely untouched.
+    const afterErrors = await loadBindings(filePath);
+    assert.deepEqual(afterErrors.bindings, { 's-keep': { projectId: 'proj-keep', boundAt: 42 } });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

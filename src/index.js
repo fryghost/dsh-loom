@@ -25,6 +25,7 @@ import {
   loadBindings,
   pruneProjectBindings,
   setBinding,
+  setBindingsBatch,
 } from './host/session-bindings-store.js';
 import { createSkillProvider, listSkillFiles } from './host/skill-provider.js';
 import { registerProjectContextInjector } from './host/context-injector.js';
@@ -379,6 +380,7 @@ function createRpcHandler(ctx, dshHome, invalidateSkillCatalog = () => {}) {
         case 'searchSessions': {
           const loaded = await readManifestFromDisk();
           if (!loaded.ok) throw new Error(loaded.error ?? 'Could not read Loom projects');
+          const bindingsLoaded = await loadBindings(defaultBindingsPath(dshHome));
           const projects = loaded.manifest.projects;
           const ids = new Set(projects.flatMap(project => project.members.map(member => member.workspaceId)));
           const value = await searchSessionPage({
@@ -389,6 +391,7 @@ function createRpcHandler(ctx, dshHome, invalidateSkillCatalog = () => {}) {
             projects,
             paths: await resolvePaths(ctx, ids),
             archivedIds: ctx.get('workspaceRegistry')?.archivedSessionIds ?? [],
+            sessionBindings: bindingsLoaded.bindings,
             signal,
           }, payload);
           return { ok: true, value };
@@ -457,6 +460,41 @@ function createRpcHandler(ctx, dshHome, invalidateSkillCatalog = () => {}) {
             };
           }
           const saved = await setBinding(defaultBindingsPath(dshHome), sessionId, projectId);
+          return { ok: true, value: { bindings: saved.bindings, path: saved.path } };
+        }
+
+        case 'putBindings': {
+          if (!Array.isArray(payload?.entries)) {
+            return {
+              ok: false,
+              error: { code: 'gateway/bad-request', message: 'putBindings requires an entries array', details: {} },
+            };
+          }
+          for (const entry of payload.entries) {
+            if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+              return {
+                ok: false,
+                error: { code: 'gateway/bad-request', message: 'putBindings entries must be objects', details: {} },
+              };
+            }
+            const sessionId = typeof entry.sessionId === 'string' ? entry.sessionId.trim() : '';
+            if (sessionId.length === 0) {
+              return {
+                ok: false,
+                error: { code: 'gateway/bad-request', message: 'putBindings requires a non-empty sessionId for each entry', details: {} },
+              };
+            }
+            const hasProjectId = Object.prototype.hasOwnProperty.call(entry, 'projectId');
+            const projectId = hasProjectId ? entry.projectId : undefined;
+            if (projectId !== undefined && projectId !== null
+              && (typeof projectId !== 'string' || (projectId.length > 0 && projectId.trim().length === 0))) {
+              return {
+                ok: false,
+                error: { code: 'gateway/bad-request', message: 'putBindings projectId must be string, null, or undefined', details: {} },
+              };
+            }
+          }
+          const saved = await setBindingsBatch(defaultBindingsPath(dshHome), payload.entries);
           return { ok: true, value: { bindings: saved.bindings, path: saved.path } };
         }
 

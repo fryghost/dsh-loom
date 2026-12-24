@@ -444,10 +444,133 @@ function partitionSessionBuckets(sessions = [], options = {}) {
   };
 }
 
+function parseIsoMs(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : -1;
+  if (typeof value !== 'string' || value.trim().length === 0) return -1;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : -1;
+}
+
+function latestSessionUpdatedAt(row) {
+  let latest = -1;
+  for (const session of (row && row.sessions) || []) {
+    if (typeof session?.updatedAt === 'number' && Number.isFinite(session.updatedAt) && session.updatedAt > latest) {
+      latest = session.updatedAt;
+    }
+  }
+  return latest;
+}
+
+/**
+ * Partition the "项目" tab into the mixed main list and the collapsed
+ * inactive standalone folder tray, applying keep-alive rules and search
+ * penetration across inactive folders.
+ */
+function partitionProjectTabEntries({
+  projectRows = [],
+  workspaceRows = [],
+  pinnedIds,
+  currentSessionId: currentId,
+  query = '',
+  now = Date.now(),
+  activeDays = 7,
+} = {}) {
+  const pinnedSet = pinnedIds instanceof Set ? pinnedIds : new Set(pinnedIds || []);
+  const activeCutoff = now - activeDays * DAY_MS;
+  const needle = String(query ?? '').trim().toLowerCase();
+
+  const isSessionActive = session => (
+    (typeof session?.updatedAt === 'number' && Number.isFinite(session.updatedAt) && session.updatedAt >= activeCutoff)
+    || pinnedSet.has(session?.id)
+    || session?.running === true
+    || session?.blank === true
+    || (currentId !== undefined && session?.id === currentId)
+  );
+
+  const projectEntries = (projectRows || []).map((row, index) => ({
+    kind: 'project',
+    row,
+    standaloneTag: false,
+    sortTime: Math.max(
+      latestSessionUpdatedAt(row),
+      parseIsoMs(row?.project?.updatedAt),
+      parseIsoMs(row?.project?.createdAt),
+    ),
+    _active: true,
+    _index: index,
+  }));
+
+  const standaloneEntries = [];
+  for (let index = 0; index < (workspaceRows || []).length; index += 1) {
+    const row = workspaceRows[index];
+    const sessions = row?.sessions || [];
+    const claimed = Array.isArray(row?.claimedBy) && row.claimedBy.length > 0;
+    if (claimed && sessions.length === 0) continue;
+
+    const active = sessions.some(isSessionActive);
+    const latest = latestSessionUpdatedAt(row);
+    const sortTime = latest >= 0 ? latest : (active ? now : -1);
+    standaloneEntries.push({
+      kind: 'workspace',
+      row,
+      standaloneTag: claimed,
+      sortTime,
+      _active: active,
+      _index: index,
+    });
+  }
+
+  const compareMain = (left, right) => {
+    if (right.sortTime !== left.sortTime) return right.sortTime - left.sortTime;
+    if (left.kind !== right.kind) return left.kind === 'project' ? -1 : 1;
+    return left._index - right._index;
+  };
+  const compareInactive = (left, right) => {
+    if (right.sortTime !== left.sortTime) return right.sortTime - left.sortTime;
+    return left._index - right._index;
+  };
+  const stripMeta = ({ kind, row, standaloneTag, sortTime }) => ({ kind, row, standaloneTag, sortTime });
+
+  if (needle === '') {
+    const activeStandalone = standaloneEntries.filter(entry => entry._active);
+    const inactiveStandalone = standaloneEntries.filter(entry => !entry._active);
+    const mainItems = [...projectEntries, ...activeStandalone].sort(compareMain).map(stripMeta);
+    const inactiveWorkspaces = inactiveStandalone.sort(compareInactive).map(stripMeta);
+    return {
+      mainItems,
+      inactiveWorkspaces,
+      visibleCount: mainItems.length,
+      totalMatchCount: mainItems.length + inactiveWorkspaces.length,
+    };
+  }
+
+  const matched = [];
+  for (const entry of [...projectEntries, ...standaloneEntries]) {
+    const titleMatches = String(entry.row?.title ?? '').toLowerCase().includes(needle);
+    const filteredSessions = (entry.row?.sessions || []).filter(
+      session => String(session?.displayTitle ?? '').toLowerCase().includes(needle),
+    );
+    if (!titleMatches && filteredSessions.length === 0) continue;
+    matched.push({
+      ...entry,
+      row: { ...entry.row, sessions: filteredSessions },
+    });
+  }
+
+  const mainItems = matched.sort(compareMain).map(stripMeta);
+  return {
+    mainItems,
+    inactiveWorkspaces: [],
+    visibleCount: mainItems.length,
+    totalMatchCount: mainItems.length,
+  };
+}
+
 module.exports = {
   currentSessionId,
   deriveRecentSessions,
   deriveSections,
+  partitionProjectTabEntries,
   partitionSessionBuckets,
   sessionVisible,
 };

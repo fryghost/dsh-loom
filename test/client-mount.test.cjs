@@ -59,8 +59,12 @@ const reactDir = findPackage('react');
 const reactDomDir = findPackage('react-dom');
 const happyDomDir = findPackage('happy-dom');
 const artifact = [
+  join(CHECKOUT, 'packages', 'client', 'ui-primitives', 'lib', 'client.js'),
+  join(CHECKOUT, 'node_modules', '.pnpm', 'node_modules', '@deepseek-ai', 'dsh-client-ui-primitives', 'lib', 'client.js'),
+  join(CHECKOUT, 'node_modules', '@deepseek-ai', 'dsh-client-ui-primitives', 'lib', 'client.js'),
   join(CHECKOUT, 'node_modules', '.pnpm', 'node_modules', '@deepseek-ai', 'dsh-client-ui-primitives', 'lib', 'index.js'),
   join(CHECKOUT, 'packages', 'client', 'ui-primitives', 'lib', 'index.js'),
+  join(CHECKOUT, 'node_modules', '@deepseek-ai', 'dsh-client-ui-primitives', 'lib', 'index.js'),
 ].find(candidate => existsSync(candidate));
 
 /**
@@ -114,6 +118,7 @@ function loadDom() {
   globalThis.HTMLElement = window.HTMLElement;
   globalThis.Element = window.Element;
   globalThis.Node = window.Node;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const rendererRequire = createRequire(req.resolve('react-dom/client'));
   const React = rendererRequire('react');
   dom = {
@@ -127,14 +132,21 @@ function loadDom() {
 }
 
 function loadBundle(React) {
-  const names = new Set(/^export \{([\s\S]*?)\};?\s*$/m.exec(readFileSync(artifact, 'utf8'))[1]
-    .split(',').map(e => e.trim().split(/\s+as\s+/).pop().trim()).filter(Boolean));
+  const artSource = readFileSync(artifact, 'utf8');
+  const cjsNames = new Set();
+  for (const match of artSource.matchAll(/\bexports\.([A-Za-z_$][A-Za-z0-9_$]*)\s*=/g)) {
+    cjsNames.add(match[1]);
+  }
+  const names = cjsNames.size > 0
+    ? cjsNames
+    : new Set(/^export \{([\s\S]*?)\};?\s*$/m.exec(artSource)[1]
+      .split(',').map(e => e.trim().split(/\s+as\s+/).pop().trim()).filter(Boolean));
   const source = readFileSync(BUNDLE, 'utf8');
   const stub = {};
-  for (const match of source.matchAll(/\b(Icon[A-Za-z0-9]*Outline[A-Za-z0-9]*)\b/g)) {
+  for (const match of source.matchAll(/\b(Icon[A-Za-z0-9]*(?:Regular|Medium))\b/g)) {
     stub[match[1]] = props => React.createElement('span', { 'data-atom': match[1] }, props?.children ?? null);
   }
-  for (const atom of ['Button', 'Tag', 'StateDot', 'Modal', 'Input', 'Menu']) {
+  for (const atom of ['Button', 'Tag', 'StateDot', 'Modal', 'Input', 'Menu', 'Tooltip']) {
     // The menu's ITEMS are rendered too, not dropped. A real Menu portals them
     // on open; the stub is always closed, so without this a verb no test could
     // reach would look identical to one that was never added.
@@ -145,7 +157,9 @@ function loadBundle(React) {
     // confirm anything, so a test for "the user can choose" could not be written
     // at all. Render what the component is actually handed, or the test is
     // describing the stub rather than the product.
-    stub[atom] = atom === 'Menu'
+    stub[atom] = atom === 'Tooltip'
+      ? props => props?.children ?? null
+      : atom === 'Menu'
       ? props => React.createElement('span', { 'data-atom': atom },
           props?.anchor ?? null,
           (props?.items ?? []).map(item => React.createElement(
@@ -153,11 +167,11 @@ function loadBundle(React) {
               ? () => props.onSelect(item.id) : undefined }, item.label,
           )))
       : atom === 'Modal'
-        ? props => React.createElement('span', { 'data-atom': atom },
+        ? props => (props?.open === false ? null : React.createElement('span', { 'data-atom': atom },
             props?.title ?? null,
             props?.description ?? null,
             props?.children ?? null,
-            props?.footer ?? null)
+            props?.footer ?? null))
         : atom === 'Button'
           ? props => React.createElement('button', {
               type: 'button',
@@ -197,7 +211,10 @@ function registeredComponent(loom, get = () => undefined) {
       spec: () => ({ kind: 'single', scope: 'root' }),
       declarationEpoch: () => 1,
       inject: (_key, fn) => { fn(); },
-      register: (_options, component) => { captured = component; return () => {}; },
+      register: (options, component) => {
+        if (options?.name === 'sidebar.workspaces') captured = component;
+        return () => {};
+      },
     },
   };
   loom.apply(ctx);
@@ -507,7 +524,10 @@ function mountWithRecordingBridge(
       spec: () => ({ kind: 'single', scope: 'root' }),
       declarationEpoch: () => 1,
       inject: (_key, fn) => { fn(); },
-      register: (_options, component) => { captured = component; return () => {}; },
+      register: (options, component) => {
+        if (options?.name === 'sidebar.workspaces') captured = component;
+        return () => {};
+      },
     },
   };
   loom.apply(ctx);

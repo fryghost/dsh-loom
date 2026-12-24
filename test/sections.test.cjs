@@ -15,7 +15,13 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { currentSessionId, deriveRecentSessions, deriveSections, partitionSessionBuckets } = require('../src/core/sections.cjs');
+const {
+  currentSessionId,
+  deriveRecentSessions,
+  deriveSections,
+  partitionProjectTabEntries,
+  partitionSessionBuckets,
+} = require('../src/core/sections.cjs');
 
 /**
  * A session row.
@@ -677,4 +683,201 @@ test('partitionSessionBuckets stays flat for <= 5 non-pinned sessions and bucket
   assert.deepEqual(bucketed.recent.map(s => s.id), ['d1', 'd2', 'd3']);
   assert.deepEqual(bucketed.month.map(s => s.id), ['m1', 'm2']);
   assert.deepEqual(bucketed.older.map(s => s.id), ['old1']);
+});
+
+test('partitionProjectTabEntries keeps single-folder formal projects formal and sorts 0-session new projects by createdAt/updatedAt', () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.parse('2026-12-24T12:00:00.000Z');
+  const projectRows = [
+    {
+      key: 'p-single-new',
+      title: 'Single New',
+      project: { id: 'p-single-new', title: 'Single New', members: [{ workspaceId: 'w1' }], createdAt: '2026-12-24T11:00:00.000Z' },
+      sessions: [],
+    },
+    {
+      key: 'p-older-updated',
+      title: 'Older Updated',
+      project: {
+        id: 'p-older-updated',
+        title: 'Older Updated',
+        members: [{ workspaceId: 'w2' }],
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-12-24T10:00:00.000Z',
+      },
+      sessions: [],
+    },
+    {
+      key: 'p-invalid-iso',
+      title: 'No Time Project',
+      project: { id: 'p-invalid-iso', title: 'No Time Project', members: [{ workspaceId: 'w3' }], createdAt: 'invalid' },
+      sessions: [],
+    },
+  ];
+  const workspaceRows = [
+    {
+      key: 'w-active',
+      title: 'Active Folder',
+      claimedBy: [],
+      sessions: [summary('s-act', 'Recent Work', now - 2 * day)],
+    },
+  ];
+
+  const view = partitionProjectTabEntries({ projectRows, workspaceRows, now });
+  assert.deepEqual(
+    view.mainItems.map(item => [item.kind, item.row.key, item.standaloneTag]),
+    [
+      ['project', 'p-single-new', false],
+      ['project', 'p-older-updated', false],
+      ['workspace', 'w-active', false],
+      ['project', 'p-invalid-iso', false],
+    ],
+  );
+  assert.equal(view.mainItems[0].sortTime, Date.parse('2026-12-24T11:00:00.000Z'));
+  assert.equal(view.mainItems[1].sortTime, Date.parse('2026-12-24T10:00:00.000Z'));
+  assert.equal(view.mainItems[3].sortTime, -1);
+  assert.deepEqual(view.inactiveWorkspaces, []);
+  assert.equal(view.visibleCount, 4);
+  assert.equal(view.totalMatchCount, 4);
+});
+
+test('partitionProjectTabEntries splits 7-day active vs inactive folders, drops claimed 0-session workspaces, and tags claimed standalone rows', () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = 30 * day;
+  const workspaceRows = [
+    { key: 'ws-claimed-empty', title: 'Claimed Empty', claimedBy: ['Proj A'], sessions: [] },
+    {
+      key: 'ws-claimed-solo',
+      title: 'Claimed With Solo',
+      claimedBy: ['Proj A'],
+      sessions: [summary('s-solo', 'Solo Session', now - 1 * day)],
+    },
+    {
+      key: 'ws-boundary-active',
+      title: 'Exact 7d',
+      claimedBy: [],
+      sessions: [summary('s-b1', 'Boundary', now - 7 * day)],
+    },
+    {
+      key: 'ws-boundary-inactive',
+      title: 'Over 7d',
+      claimedBy: [],
+      sessions: [summary('s-b2', 'Old', now - 7 * day - 1)],
+    },
+    { key: 'ws-unclaimed-empty', title: 'Unclaimed Empty', claimedBy: [], sessions: [] },
+  ];
+
+  const view = partitionProjectTabEntries({ projectRows: [], workspaceRows, now, activeDays: 7 });
+  assert.deepEqual(
+    view.mainItems.map(item => [item.row.key, item.standaloneTag]),
+    [
+      ['ws-claimed-solo', true],
+      ['ws-boundary-active', false],
+    ],
+  );
+  assert.deepEqual(
+    view.inactiveWorkspaces.map(item => [item.row.key, item.standaloneTag]),
+    [
+      ['ws-boundary-inactive', false],
+      ['ws-unclaimed-empty', false],
+    ],
+  );
+  assert.equal(view.visibleCount, 2);
+  assert.equal(view.totalMatchCount, 4);
+});
+
+test('partitionProjectTabEntries applies pinned, running, blank, and currentSessionId keep-alive rules', () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = 100 * day;
+  const oldTime = now - 60 * day;
+  const workspaceRows = [
+    { key: 'ws-pinned', title: 'Pinned', claimedBy: [], sessions: [summary('s-pin', 'Pin', oldTime)] },
+    {
+      key: 'ws-running',
+      title: 'Running',
+      claimedBy: [],
+      sessions: [{ id: 's-run', title: 'Run', displayTitle: 'Run', running: true, blank: false }],
+    },
+    {
+      key: 'ws-blank',
+      title: 'Blank',
+      claimedBy: [],
+      sessions: [{ id: 's-blank', title: '', displayTitle: '', running: false, blank: true }],
+    },
+    {
+      key: 'ws-current',
+      title: 'Current',
+      claimedBy: [],
+      sessions: [summary('s-cur', 'Current', oldTime)],
+    },
+    { key: 'ws-stale', title: 'Stale', claimedBy: [], sessions: [summary('s-stale', 'Stale', oldTime)] },
+  ];
+
+  const view = partitionProjectTabEntries({
+    projectRows: [],
+    workspaceRows,
+    pinnedIds: ['s-pin'],
+    currentSessionId: 's-cur',
+    now,
+  });
+  assert.deepEqual(
+    view.mainItems.map(item => [item.row.key, item.sortTime]),
+    [
+      ['ws-running', now],
+      ['ws-blank', now],
+      ['ws-pinned', oldTime],
+      ['ws-current', oldTime],
+    ],
+  );
+  assert.deepEqual(view.inactiveWorkspaces.map(item => item.row.key), ['ws-stale']);
+  assert.equal(view.visibleCount, 4);
+  assert.equal(view.totalMatchCount, 5);
+});
+
+test('partitionProjectTabEntries penetrates inactive folders on search and breaks sort ties with projects first', () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = 100 * day;
+  const projectRows = [
+    {
+      key: 'p-tie',
+      title: 'Project Tie',
+      project: { id: 'p-tie', title: 'Project Tie', members: [] },
+      sessions: [summary('sp1', 'Alpha Task', now - 40 * day)],
+    },
+  ];
+  const workspaceRows = [
+    {
+      key: 'ws-tie',
+      title: 'Workspace Tie',
+      claimedBy: [],
+      sessions: [summary('sw1', 'Alpha Helper', now - 40 * day), summary('sw2', 'Other', now - 40 * day)],
+    },
+    {
+      key: 'ws-title-hit',
+      title: 'Alpha Folder',
+      claimedBy: [],
+      sessions: [summary('sw3', 'Unrelated', now - 50 * day)],
+    },
+    {
+      key: 'ws-miss',
+      title: 'Beta Folder',
+      claimedBy: [],
+      sessions: [summary('sw4', 'Something else', now - 1 * day)],
+    },
+  ];
+
+  const view = partitionProjectTabEntries({ projectRows, workspaceRows, query: '  alpha ', now });
+  assert.deepEqual(
+    view.mainItems.map(item => [item.kind, item.row.key, item.row.sessions.map(s => s.id)]),
+    [
+      ['project', 'p-tie', ['sp1']],
+      ['workspace', 'ws-tie', ['sw1']],
+      ['workspace', 'ws-title-hit', []],
+    ],
+  );
+  assert.deepEqual(view.inactiveWorkspaces, []);
+  assert.equal(view.visibleCount, 3);
+  assert.equal(view.totalMatchCount, 3);
+  // Original input row sessions must not be mutated.
+  assert.deepEqual(workspaceRows[0].sessions.map(s => s.id), ['sw1', 'sw2']);
 });

@@ -144,7 +144,7 @@ async function searchHistory({ queryService, persistence, sessions, cache, signa
 }
 
 export async function searchSessionPage(environment, request) {
-  const { queryService, projects, paths, archivedIds, cache, signal } = environment;
+  const { queryService, projects, paths, archivedIds, cache, sessionBindings = {}, signal } = environment;
   const { text, scope, projectId, after } = request ?? {};
   if (typeof text !== 'string' || !text.trim() || text.length > 256 || !SCOPES.has(scope)
     || (projectId != null && typeof projectId !== 'string')
@@ -155,6 +155,8 @@ export async function searchSessionPage(environment, request) {
   if (queryService === undefined) throw new Error('DSH session history service is unavailable');
 
   const archived = new Set(archivedIds);
+  const bindings = (sessionBindings && typeof sessionBindings === 'object') ? sessionBindings : {};
+  const projectTitleById = new Map(projects.map(project => [project.id, project.title]));
   const projectFolders = projects.map(project => ({
     id: project.id,
     title: project.title,
@@ -163,6 +165,20 @@ export async function searchSessionPage(environment, request) {
   const selected = projectFolders.find(project => project.id === projectId);
   if (projectId != null && selected === undefined) throw new Error('Search project no longer exists');
 
+  /**
+   * Effective binding for a session:
+   *   - `null`: explicitly standalone (never belongs to any project)
+   *   - `<projectId>`: exclusively belongs to that project (when it still exists)
+   *   - `undefined`: unbound / legacy (falls back to cwd membership)
+   */
+  const effectiveBindingOf = sessionId => {
+    const entry = bindings[sessionId];
+    if (entry === undefined || entry === null || typeof entry !== 'object') return undefined;
+    if (entry.projectId === null) return null;
+    if (typeof entry.projectId === 'string' && projectTitleById.has(entry.projectId)) return entry.projectId;
+    return undefined;
+  };
+
   let catalogId = after?.catalogId;
   let catalog = cache?.getCatalog(catalogId);
   if (!catalog) {
@@ -170,10 +186,14 @@ export async function searchSessionPage(environment, request) {
     catalogId = cache?.saveCatalog(catalog);
   }
   const records = catalog
-    .filter(({ header }) => header.cwd !== undefined && header.origin !== 'subagent'
-      && !archived.has(header.id)
-      && (selected === undefined || selected.paths.has(normalizeComparablePath(header.cwd)))
-      && (after == null || comparePosition(header, after) > 0))
+    .filter(({ header }) => {
+      if (header.cwd === undefined || header.origin === 'subagent' || archived.has(header.id)) return false;
+      if (after != null && comparePosition(header, after) <= 0) return false;
+      if (selected === undefined) return true;
+      const bound = effectiveBindingOf(header.id);
+      return bound === selected.id
+        || (bound === undefined && selected.paths.has(normalizeComparablePath(header.cwd)));
+    })
     .sort((left, right) => comparePosition(left.header, right.header));
   const needle = text.trim();
   const pattern = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu');
@@ -194,10 +214,16 @@ export async function searchSessionPage(environment, request) {
       if (!match) continue;
       const { header } = group[index];
       const cwd = normalizeComparablePath(header.cwd);
+      const bound = effectiveBindingOf(header.id);
+      const itemProjects = bound === null
+        ? []
+        : typeof bound === 'string'
+          ? [projectTitleById.get(bound)]
+          : projectFolders.filter(project => project.paths.has(cwd)).map(project => project.title);
       items.push({
         ...match,
         id: header.id,
-        projects: projectFolders.filter(project => project.paths.has(cwd)).map(project => project.title),
+        projects: itemProjects,
         time: match.time ?? header.createdAt,
       });
     }
