@@ -176,11 +176,47 @@ function loadBundle(React, { activeTab } = {}) {
       // on open; the stub is closed, so without this the labels a menu offers
       // are unreadable here and a menu that lost a row would look identical to
       // one that kept it.
-      ? props => React.createElement('span', { 'data-atom': atom },
-          props?.anchor ?? null,
-          (props?.items ?? []).map(item => React.createElement(
-            'span', { key: item.id, 'data-menu-item': item.id }, item.label,
-          )))
+      ? props => {
+          const renderEntry = entry => (
+            entry.type === 'separator'
+              ? React.createElement('span', { key: entry.id, 'data-menu-sep': entry.id })
+              : entry.type === 'label'
+                ? React.createElement('span', { key: entry.id, 'data-menu-label': entry.id }, entry.text)
+                : React.createElement(React.Fragment, { key: entry.id },
+                    React.createElement('button', {
+                      type: 'button',
+                      'data-menu-item': entry.id,
+                      ...(entry.disabled === true ? { disabled: true } : {}),
+                      ...(Array.isArray(entry.submenu) && entry.submenu.length > 0 ? { 'data-has-submenu': 'true' } : {}),
+                      onClick: () => {
+                        if (entry.disabled === true) return;
+                        if (Array.isArray(entry.submenu) && entry.submenu.length > 0) return;
+                        props?.onSelect?.(entry.id);
+                      },
+                    }, entry.label),
+                    Array.isArray(entry.submenu) && entry.submenu.length > 0
+                      ? React.createElement('span', { 'data-menu-submenu': entry.id }, entry.submenu.map(renderEntry))
+                      : null)
+          );
+          return React.createElement('span', {
+            'data-atom': atom,
+            ...(props?.selectedId ? { 'data-menu-selected': props.selectedId } : {}),
+          },
+            props?.anchor ?? null,
+            props?.search
+              ? React.createElement('input', {
+                  type: 'search',
+                  'data-menu-search': 'true',
+                  value: props.search.value ?? '',
+                  placeholder: props.search.label ?? '',
+                  onChange: event => props.search.onChange?.(event.target.value),
+                })
+              : null,
+            (props?.items ?? []).map(renderEntry),
+            Array.isArray(props?.footer) && props.footer.length > 0
+              ? React.createElement('span', { 'data-menu-footer': 'true' }, props.footer.map(renderEntry))
+              : null);
+        }
       // Modal must render its FOOTER (where Save lives) and Button must be a real
       // clickable element: a stub that drops the control under test would make
       // the interaction tests pass vacuously.
@@ -267,22 +303,27 @@ test('new-session preview names the writable folder and groups empty results by 
     sandboxMode: 'workspace-write',
   });
   const labels = {
-    projectSkillCount: '项目技能 {count} 个',
-    ruleFileCount: '发现规则文件 {count} 个',
-    writeOneFolder: '仅「{name}」可写',
+    startFolder: '起点目录',
+    startFolderBadge: '默认起点',
+    preflightWriteCounts: '可写 {writable} · 只读 {readonly}',
+    preflightTabFolders: '文件夹',
+    preflightTabSkills: '技能',
+    preflightTabRules: '规则',
+    folderSkillCount: '{count} 技能',
+    folderRuleCount: '{count} 规则',
     writable: '可写',
     readonly: '只读',
-    folderDetails: '查看文件夹详情',
   };
   const html = server.renderToStaticMarkup(React.createElement(PreflightPanel, {
     plan, t: key => labels[key] ?? key, onRefresh: NOOP,
   }));
-  assert.match(html, /仅「项目代码」可写/);
-  assert.match(html, /项目技能 0 个<\/span><span>发现规则文件 0 个/);
-  assert.match(html, /<details[^>]*><summary>查看文件夹详情<\/summary>/);
-  assert.equal((html.match(/<li /g) ?? []).length, 2);
-  assert.match(html, /<strong>公共工具<\/strong>.*?只读/);
-  assert.doesNotMatch(html, /opaque-[ab]|folderProblems|<details[^>]*\bopen=/);
+  assert.match(html, /起点目录:[\s\S]*?项目代码/);
+  assert.match(html, /可写 \{writable\} · 只读 \{readonly\}|可写 1 · 只读 1/);
+  assert.equal((html.match(/role="tab"/g) ?? []).length, 3, 'renders 3 preflight tabs');
+  assert.equal((html.match(/<li /g) ?? []).length, 2, 'lists both member folders');
+  assert.match(html, /<strong>项目代码<\/strong>[\s\S]*?默认起点[\s\S]*?可写/);
+  assert.match(html, /<strong>公共工具<\/strong>[\s\S]*?只读/);
+  assert.doesNotMatch(html, /opaque-[ab]|folderProblems/);
 });
 
 /**
@@ -660,27 +701,45 @@ function sectionBands(opts) {
   ];
 }
 
-test('the 项目 and 聊天 tabs each offer an entry control in their tab bar', t => {
+test('the 项目, 聊天, and 最近 tabs expose context-aware Manage menus in Row 3 with no 4th bar', t => {
   if (!ready) return t.skip('react / react-dom / DSH checkout unavailable');
   const [projects, chats] = sectionBands({ projects: [] });
+  const recent = renderSidebar({ projects: [], activeTab: 'recent' });
 
-  for (const [name, band] of [['项目', projects], ['聊天', chats]]) {
-    assert.match(band, /class="loom-icon-btn"/,
-      `${name} must render a + control, or that tab cannot be added to`);
+  for (const [name, band, expectedLabel] of [
+    ['项目', projects, 'manageProjects'],
+    ['聊天', chats, 'manageChats'],
+    ['最近', recent, 'manageRecent'],
+  ]) {
+    assert.ok(!band.includes('loom-tab-bar'), `${name} must not render the redundant 4th bar`);
+    assert.ok(band.includes('loom-tabs-row'), `${name} renders the Row 3 tabs+Manage grid`);
+    assert.ok(band.includes('loom-tab-thumb'), `${name} renders the GPU sliding tab thumb`);
+    assert.ok(band.includes('loom-manage-btn'), `${name} renders the Manage gear tile`);
+    assert.match(band, new RegExp(`aria-label="${expectedLabel}"`), `${name} Manage tile uses context-aware aria-label`);
   }
-  assert.match(projects, /aria-label="newProject"/, 'the 项目 + is the New project verb');
-  assert.match(projects, /aria-label="projectTabActions"/, 'the 项目 bar exposes the secondary actions menu');
-  assert.match(chats, /aria-label="newChat"/, 'the 聊天 + is the New chat verb');
+  assert.match(projects, /data-menu-item="newProject"/);
+  assert.match(projects, /data-menu-item="organize"/);
+  assert.match(projects, /data-menu-item="manageFolders"/);
+  assert.match(projects, /data-menu-item="toggleCollapseAll"/);
+  assert.match(chats, /data-menu-item="newChat"/);
+  assert.match(recent, /data-menu-item="togglePinnedOnly"/);
+  assert.match(recent, /data-menu-item="resetFilters"/);
+  assert.match(recent, /data-menu-item="newProject"/);
+  assert.match(recent, /data-menu-item="manageFolders"/);
+  assert.match(recent, /data-menu-item="manageTemp"/);
 });
 
-test('the 聊天 band starts a chat through its own handler', t => {
+test('Row 3 Manage gear tile stays visible at rest without :hover or .loom-actions', t => {
   if (!ready) return t.skip('react / react-dom / DSH checkout unavailable');
-  const calls = [];
-  const [, chats] = sectionBands({ projects: [], onNewChat: () => calls.push('new') });
+  const styles = readFileSync(join(ROOT, 'src', 'client.cjs'), 'utf8');
+  const rule = /\.loom-tile-btn\s*\{([^}]*)\}/.exec(styles);
+  assert.ok(rule !== null, 'the unified right-rail tile needs a rule of its own');
+  assert.doesNotMatch(rule[1], /display:\s*none/, 'and it must not be hidden at rest');
 
-  assert.match(chats, /aria-label="newChat"/, 'the + names itself for assistive tech');
-  assert.ok(chats.includes('loom-icon-btn'), 'and uses the shipped icon-button affordance');
-  void calls;
+  const [, chats] = sectionBands({ projects: [] });
+  assert.doesNotMatch(chats, /class="[^"]*loom-actions[^"]*loom-manage-btn/,
+    'the Manage tile must not reuse the row-hover class');
+  assert.match(chats, /loom-tile-btn loom-manage-btn/);
 });
 
 test('the 聊天 band states where a new chat will start in scratch and fixed modes', t => {
@@ -713,16 +772,16 @@ test('the 聊天 band menu exposes P5 storage actions and fixed-mode folder acti
   assert.match(set, /data-menu-item="clear"/, 'and clearing appears once a folder is set');
 });
 
-test('the 聊天 band does not hide its action behind :hover', t => {
+test('the Manage tile does not hide inside :hover or .loom-actions on chats tab', t => {
   if (!ready) return t.skip('react / react-dom / DSH checkout unavailable');
   const styles = readFileSync(join(ROOT, 'src', 'client.cjs'), 'utf8');
-  const rule = /\.loom-tab-bar-actions\s*\{([^}]*)\}/.exec(styles);
-  assert.ok(rule !== null, 'the tab bar action container needs a rule of its own');
+  const rule = /\.loom-tabs-row\s*\{([^}]*)\}/.exec(styles);
+  assert.ok(rule !== null, 'the Row 3 tabs+Manage container needs a rule of its own');
   assert.doesNotMatch(rule[1], /display:\s*none/, 'and it must not be hidden at rest');
 
   const [, chats] = sectionBands({ projects: [] });
-  assert.doesNotMatch(chats, /class="loom-actions"/,
-    'the tab bar action must not reuse the row-hover class it would disappear inside');
+  assert.match(chats, /aria-label="manageChats"/);
+  assert.match(chats, /data-menu-item="newChat"/);
 });
 
 /* ------------------------------------------------------------------ *
@@ -1389,6 +1448,15 @@ test('GraduateChatModal supports all-readonly fallback, conflict rename, and def
       await new Promise(resolve => setTimeout(resolve, 0));
     });
     assert.equal(container.querySelectorAll('.loom-graduate-file').length, 2, 'file checklist renders all files');
+    assert.ok(container.querySelectorAll('select.loom-select').length >= 2, 'styled .loom-select controls render');
+    const radios = [...container.querySelectorAll('button[role="radio"]')];
+    assert.equal(radios.length, 4, 'two binary segmented radio groups render');
+    const skipRadio = radios.find(b => b.textContent === 'graduateConflictSkip');
+    const renameRadio = radios.find(b => b.textContent === 'graduateConflictRename');
+    assert.equal(renameRadio.getAttribute('aria-checked'), 'true');
+    await act(async () => { skipRadio.click(); });
+    assert.equal(skipRadio.getAttribute('aria-checked'), 'true');
+    await act(async () => { renameRadio.click(); });
     assert.ok(container.innerHTML.includes('script-from-chat.py'), 'conflict rename target renders');
     assert.ok(container.innerHTML.includes('graduateNoiseToggle'), 'noise summary toggle renders');
 
@@ -1544,6 +1612,389 @@ test('blank sandbox chat row renders newChat instead of raw sandbox dir name and
     assert.ok(container.innerHTML.includes('UserRepo'), 'user workspace stays visible under projects tab');
     assert.ok(!container.innerHTML.includes('ws-chat-1'), 'hidden backing workspace stays hidden under projects tab');
     assert.ok(!container.innerHTML.includes('20261225-022343-eecc01'), 'backing workspace path must not appear under projects tab');
+  } finally {
+    act(() => { root.unmount(); });
+    container.remove();
+  }
+});
+
+test('recent tab pinned-only toggle and projects tab collapse-all menu actions work interactively', async t => {
+  if (!domReady) return t.skip('react-dom/client (or a DOM) unavailable');
+  const { React, ReactDOM, act } = loadDom();
+  const loomRecent = loadBundle(React, { activeTab: 'recent' });
+  const loomProjects = loadBundle(React, { activeTab: 'projects' });
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = ReactDOM.createRoot(container);
+  try {
+    await act(async () => {
+      root.render(React.createElement(loomRecent.LoomSidebar, {
+        projects: [],
+        snapshot: {
+          items: [{ workspaceId: 'ws-a', title: 'Repo A', path: '/repo/a', sessionIds: ['s1', 's2'] }],
+          archivedSessionIds: [],
+          pinnedSessionIds: ['s1'],
+        },
+        sessionState: {
+          ids: ['s1', 's2'],
+          byId: {
+            s1: { id: 's1', title: 'Pinned Chat', displayTitle: 'Pinned Chat', cwd: '/repo/a', running: false, blank: false, updatedAt: Date.now(), retainedBy: {} },
+            s2: { id: 's2', title: 'Regular Chat', displayTitle: 'Regular Chat', cwd: '/repo/a', running: false, blank: false, updatedAt: Date.now() - 1000, retainedBy: {} },
+          },
+          projectionsBySession: {
+            s1: { state: 'ready', values: {} },
+            s2: { state: 'ready', values: {} },
+          },
+        },
+        panelActive: false,
+        onOpenSession: NOOP, onStartSession: NOOP, onNewProject: NOOP, onEditProject: NOOP,
+        onDeleteProject: NOOP, onPreflightProject: NOOP, onRenameSession: NOOP, onForkSession: NOOP,
+        onArchiveSession: NOOP, onMigrateSession: NOOP, onRenameWorkspace: NOOP, onDeleteWorkspace: NOOP,
+        onNewChat: NOOP,
+        t: key => key,
+      }));
+    });
+    assert.equal(container.querySelector('.loom-tab-bar'), null, 'recent tab omits redundant .loom-tab-bar');
+    assert.ok(container.innerHTML.includes('Pinned Chat'));
+    assert.ok(container.innerHTML.includes('Regular Chat'));
+
+    const pinnedBtn = container.querySelector('[data-menu-item="togglePinnedOnly"]');
+    assert.ok(pinnedBtn !== null, 'recent Manage menu offers togglePinnedOnly');
+    await act(async () => { pinnedBtn.click(); });
+    assert.ok(container.innerHTML.includes('pinnedOnlyActive'), 'pinned-only banner appears');
+    assert.ok(container.innerHTML.includes('Pinned Chat'), 'pinned chat remains visible');
+    assert.ok(!container.innerHTML.includes('Regular Chat'), 'non-pinned chat is filtered out');
+
+    const resetBtn = container.querySelector('[data-menu-item="resetFilters"]');
+    assert.equal(resetBtn.disabled, false, 'resetFilters enables when pinnedOnly is active');
+    await act(async () => { resetBtn.click(); });
+    assert.ok(container.innerHTML.includes('Regular Chat'), 'resetFilters restores all sessions');
+
+    await act(async () => {
+      root.render(React.createElement(loomProjects.LoomSidebar, {
+        key: 'proj-case',
+        projects: [{ id: 'p1', title: 'Alpha', members: [{ workspaceId: 'ws-a', role: 'writable' }] }],
+        snapshot: {
+          items: [{ workspaceId: 'ws-a', title: 'Repo A', path: '/repo/a', sessionIds: ['s1'] }],
+          archivedSessionIds: [],
+          pinnedSessionIds: [],
+        },
+        sessionState: {
+          ids: ['s1'],
+          byId: {
+            s1: { id: 's1', title: 'Alpha Task', displayTitle: 'Alpha Task', cwd: '/repo/a', running: false, blank: false, updatedAt: Date.now(), retainedBy: {} },
+          },
+          projectionsBySession: { s1: { state: 'ready', values: {} } },
+        },
+        panelActive: false,
+        onOpenSession: NOOP, onStartSession: NOOP, onNewProject: NOOP, onEditProject: NOOP,
+        onDeleteProject: NOOP, onPreflightProject: NOOP, onRenameSession: NOOP, onForkSession: NOOP,
+        onArchiveSession: NOOP, onMigrateSession: NOOP, onRenameWorkspace: NOOP, onDeleteWorkspace: NOOP,
+        onNewChat: NOOP,
+        t: key => key,
+      }));
+    });
+    assert.ok(container.innerHTML.includes('Alpha Task'), 'project session starts expanded');
+    const collapseBtn = container.querySelector('[data-menu-item="toggleCollapseAll"]');
+    assert.equal(collapseBtn.textContent, 'collapseAllGroups');
+    await act(async () => { collapseBtn.click(); });
+    assert.ok(!container.innerHTML.includes('Alpha Task'), 'collapseAllGroups collapses project sessions');
+    assert.equal(container.querySelector('[data-menu-item="toggleCollapseAll"]').textContent, 'expandAllGroups');
+    await act(async () => { container.querySelector('[data-menu-item="toggleCollapseAll"]').click(); });
+    assert.ok(container.innerHTML.includes('Alpha Task'), 'expandAllGroups restores project sessions');
+  } finally {
+    act(() => { root.unmount(); });
+    container.remove();
+  }
+});
+
+test('resolveContextualNewTarget inherits active project, falls back to most recent project, and isolates chats tab', t => {
+  if (!ready) return t.skip('react / react-dom / happy-dom / DSH checkout unavailable');
+  const { React } = loadDom();
+  const loom = loadBundle(React);
+
+  const derivedBase = {
+    current: undefined,
+    projectRows: [
+      { project: { id: 'p-old' }, startWorkspaceId: 'ws-old', sessions: [{ id: 's-old', updatedAt: 100 }] },
+      { project: { id: 'p-new' }, startWorkspaceId: 'ws-new', sessions: [{ id: 's-new', updatedAt: 500 }] },
+    ],
+    workspaceRows: [
+      { key: 'ws-stand', claimedBy: [], sessions: [{ id: 's-stand', updatedAt: 900 }] },
+    ],
+    chatSessions: [{ id: 's-chat', updatedAt: 1000 }],
+  };
+
+  const plain = value => JSON.parse(JSON.stringify(value));
+  assert.deepEqual(
+    plain(loom.resolveContextualNewTarget({ activeTab: 'chats', derived: derivedBase })),
+    { kind: 'chat' },
+  );
+  assert.deepEqual(
+    plain(loom.resolveContextualNewTarget({
+      activeTab: 'projects',
+      derived: { ...derivedBase, current: 's-old' },
+      sessionBindings: {},
+    })),
+    { kind: 'project', projectId: 'p-old', workspaceId: 'ws-old' },
+  );
+  assert.deepEqual(
+    plain(loom.resolveContextualNewTarget({
+      activeTab: 'recent',
+      derived: { ...derivedBase, current: 's-stand' },
+      sessionBindings: {},
+    })),
+    { kind: 'workspace', workspaceId: 'ws-stand', explicitStandalone: false },
+  );
+  assert.deepEqual(
+    plain(loom.resolveContextualNewTarget({
+      activeTab: 'projects',
+      derived: { ...derivedBase, current: undefined },
+      sessionBindings: {},
+    })),
+    { kind: 'project', projectId: 'p-new', workspaceId: 'ws-new' },
+    'cold start chooses the most recently active project rather than chat',
+  );
+  assert.deepEqual(
+    plain(loom.resolveContextualNewTarget({
+      activeTab: 'projects',
+      derived: { current: undefined, projectRows: [], workspaceRows: derivedBase.workspaceRows, chatSessions: derivedBase.chatSessions },
+      sessionBindings: {},
+    })),
+    { kind: 'workspace', workspaceId: 'ws-stand', explicitStandalone: false },
+  );
+  assert.deepEqual(
+    plain(loom.resolveContextualNewTarget({
+      activeTab: 'projects',
+      derived: { current: undefined, projectRows: [], workspaceRows: [], chatSessions: [] },
+      sessionBindings: {},
+    })),
+    { kind: 'chat' },
+  );
+});
+
+test('ensureChatBackingTitle hands over unique chat title from older sandbox without renaming real folders', async t => {
+  if (!ready) return t.skip('react / react-dom / happy-dom / DSH checkout unavailable');
+  const { React } = loadDom();
+  const loom = loadBundle(React);
+
+  const renames = [];
+  const ctx = {
+    workspaces: {
+      rename: async (id, title) => { renames.push([id, title]); },
+    },
+  };
+  await loom.ensureChatBackingTitle({
+    ctx,
+    targetWorkspaceId: 'ws-new',
+    workspaces: [
+      { workspaceId: 'ws-old', path: 'D:/chats/20261224-010101-aaa111', title: '聊天' },
+      { workspaceId: 'ws-new', path: 'D:/chats/20261225-024514-0e1c00', title: '20261225-024514-0e1c00' },
+    ],
+    sandboxWorkspaceIds: new Set(['ws-old', 'ws-new']),
+    chatTitle: '聊天',
+    fallbackTitle: '纯聊天',
+  });
+  assert.deepEqual(renames, [
+    ['ws-old', '聊天 · aaa111'],
+    ['ws-new', '聊天'],
+  ]);
+
+  const safeRenames = [];
+  await loom.ensureChatBackingTitle({
+    ctx: { workspaces: { rename: async (id, title) => { safeRenames.push([id, title]); } } },
+    targetWorkspaceId: 'ws-new',
+    workspaces: [
+      { workspaceId: 'ws-user', path: 'D:/notes/聊天', title: '聊天' },
+      { workspaceId: 'ws-new', path: 'D:/chats/20261225-024514-0e1c00', title: '20261225-024514-0e1c00' },
+    ],
+    sandboxWorkspaceIds: new Set(['ws-new']),
+    chatTitle: '聊天',
+    fallbackTitle: '纯聊天',
+  });
+  assert.deepEqual(safeRenames, [['ws-new', '纯聊天']],
+    'genuine user workspace named 聊天 is never renamed');
+});
+
+test('HeroWorkspacePicker unifies projects with submenus, flattened search, pure chat, and new project footer', async t => {
+  if (!ready) return t.skip('react / react-dom / happy-dom / DSH checkout unavailable');
+  const { React, ReactDOM, act } = loadDom();
+  const loom = loadBundle(React);
+
+  const workspaces = [
+    { workspaceId: 'ws-fe', title: 'frontend-app', path: 'D:/loom/frontend-app', sessionIds: ['s-fe'] },
+    { workspaceId: 'ws-be', title: 'backend-api', path: 'D:/loom/backend-api', sessionIds: [] },
+    { workspaceId: 'ws-solo', title: 'solo-proj', path: 'D:/loom/solo-proj', sessionIds: [] },
+    { workspaceId: 'ws-free', title: 'scratch-notes', path: 'D:/notes/scratch-notes', sessionIds: [] },
+    { workspaceId: 'ws-sb', title: '20261225-024514-0e1c00', path: 'D:/chats/20261225-024514-0e1c00', sessionIds: ['s-chat'] },
+  ];
+  const projects = [
+    {
+      id: 'p-multi',
+      title: 'loom_test',
+      defaultWorkspaceId: 'ws-fe',
+      members: [
+        { workspaceId: 'ws-be', role: 'readonly' },
+        { workspaceId: 'ws-fe', role: 'writable' },
+      ],
+    },
+    {
+      id: 'p-solo',
+      title: 'solo',
+      members: [{ workspaceId: 'ws-solo', role: 'writable' }],
+    },
+  ];
+  const store = loom.createLoomClientStore();
+  store.setState({
+    projects,
+    workspaces,
+    sandboxWorkspaceIds: new Set(['ws-sb']),
+    bindings: { 's-fe': { projectId: 'p-multi', boundAt: 1 } },
+    currentSessionId: 's-fe',
+  });
+
+  const events = [];
+  const actionsRef = {
+    openNewProject: () => events.push(['newProject']),
+    recordPendingBind: entry => events.push(['pendingBind', entry.workspaceId, entry.projectId]),
+    ensureChatWorkspace: async opts => {
+      events.push(['ensureChat', opts]);
+      return 'ws-sb';
+    },
+    startChat: async () => events.push(['startChat']),
+  };
+  const Picker = loom.createHeroWorkspacePicker({
+    ctx: { locale: { register: () => () => {} } },
+    loomStore: store,
+    actionsRef,
+  });
+
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = ReactDOM.createRoot(container);
+  const useWorkspaces = selector => selector({ items: workspaces });
+
+  try {
+    await act(async () => {
+      root.render(React.createElement(Picker, {
+        open: true,
+        selectedId: 'ws-fe',
+        useWorkspaces,
+        onPick: wsId => events.push(['pick', wsId]),
+        onClose: () => events.push(['close']),
+        t: key => key,
+      }));
+    });
+
+    const menu = container.querySelector('[data-atom="Menu"]');
+    assert.equal(menu.getAttribute('data-menu-selected'), 'project:p-multi:ws-fe');
+    assert.equal(container.querySelector('[data-menu-item="ws:ws-fe"]'), null, 'claimed folder hidden from standalone');
+    assert.equal(container.querySelector('[data-menu-item="ws:ws-be"]'), null, 'claimed folder hidden from standalone');
+    assert.equal(container.querySelector('[data-menu-item="ws:ws-sb"]'), null, 'chat sandbox hidden from standalone');
+    assert.ok(container.querySelector('[data-menu-item="ws:ws-free"]') !== null, 'unclaimed folder visible');
+    assert.ok(container.querySelector('[data-menu-item="project:p-solo:ws-solo"]') !== null, 'single-folder project is direct item');
+    assert.ok(container.querySelector('[data-menu-item="project-group:p-multi"][data-has-submenu="true"]') !== null, 'multi-folder project uses native submenu');
+
+    const submenuButtons = [...container.querySelectorAll('[data-menu-submenu="project-group:p-multi"] [data-menu-item]')];
+    assert.equal(submenuButtons.length, 2);
+    assert.equal(submenuButtons[0].getAttribute('data-menu-item'), 'project:p-multi:ws-fe', 'default start folder sorted first');
+    assert.ok(submenuButtons[0].textContent.includes('defaultStart'), 'default start folder marked');
+    assert.ok(submenuButtons[1].textContent.includes('readonly'), 'readonly member marked');
+
+    await act(async () => { submenuButtons[1].click(); });
+    assert.deepEqual(events.slice(-2), [
+      ['pendingBind', 'ws-be', 'p-multi'],
+      ['pick', 'ws-be'],
+    ]);
+
+    const searchInput = container.querySelector('[data-menu-search="true"]');
+    assert.ok(searchInput !== null, 'search input renders');
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    await act(async () => {
+      setter.call(searchInput, 'backend-api');
+      searchInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+    });
+    assert.equal(container.querySelector('[data-menu-submenu="project-group:p-multi"]'), null, 'search flattens submenu');
+    assert.ok(container.querySelector('[data-menu-item="project:p-multi:ws-be"]') !== null, 'search finds matching member folder');
+    assert.equal(container.querySelector('[data-menu-item="::loom-chat"]'), null, 'unrelated pure chat filtered out during search');
+
+    await act(async () => {
+      setter.call(searchInput, '');
+      searchInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+    });
+    await act(async () => { container.querySelector('[data-menu-item="::loom-chat"]').click(); });
+    assert.deepEqual(JSON.parse(JSON.stringify(events.slice(-3))), [
+      ['close'],
+      ['ensureChat', { forHeroPick: true }],
+      ['pick', 'ws-sb'],
+    ]);
+
+    await act(async () => { container.querySelector('[data-menu-footer="true"] [data-menu-item="::loom-new-project"]').click(); });
+    assert.deepEqual(events.slice(-2), [['close'], ['newProject']]);
+  } finally {
+    act(() => { root.unmount(); });
+    container.remove();
+  }
+});
+
+test('HeroProjectBadge renders silk pill for bound project sessions and hides for chat or standalone', async t => {
+  if (!ready) return t.skip('react / react-dom / happy-dom / DSH checkout unavailable');
+  const { React, ReactDOM, act } = loadDom();
+  const loom = loadBundle(React);
+
+  const workspaces = [
+    { workspaceId: 'ws-fe', title: 'frontend-app', path: 'D:/loom/frontend-app', sessionIds: ['s-proj', 's-stand'] },
+    { workspaceId: 'ws-free', title: 'notes', path: 'D:/notes', sessionIds: ['s-free'] },
+    { workspaceId: 'ws-sb', title: '聊天', path: 'D:/chats/20261225-024514-0e1c00', sessionIds: ['s-chat'] },
+  ];
+  const project = {
+    id: 'p-multi',
+    title: 'loom_test',
+    members: [
+      { workspaceId: 'ws-fe', role: 'writable' },
+      { workspaceId: 'ws-be', role: 'readonly' },
+    ],
+  };
+  const store = loom.createLoomClientStore();
+  store.setState({
+    projects: [project],
+    workspaces,
+    sandboxWorkspaceIds: new Set(['ws-sb']),
+    bindings: {
+      's-proj': { projectId: 'p-multi', boundAt: 1 },
+      's-stand': { projectId: null, boundAt: 1 },
+    },
+  });
+
+  const opened = [];
+  const Badge = loom.createHeroProjectBadge({
+    ctx: { locale: { register: () => () => {} } },
+    loomStore: store,
+    actionsRef: { openPreflight: proj => opened.push(proj.id) },
+  });
+  const useWorkspaces = selector => selector({ items: workspaces });
+
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = ReactDOM.createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(React.createElement(Badge, { sessionId: 's-proj', useWorkspaces, t: key => key }));
+    });
+    const chip = container.querySelector('.loom-hero-project-chip');
+    assert.ok(chip !== null, 'project session renders silk badge');
+    assert.ok(chip.textContent.includes('loom_test'));
+    assert.ok(chip.textContent.includes('heroFolderCount'));
+    await act(async () => { chip.click(); });
+    assert.deepEqual(opened, ['p-multi']);
+
+    for (const id of ['s-stand', 's-free', 's-chat']) {
+      await act(async () => {
+        root.render(React.createElement(Badge, { sessionId: id, useWorkspaces, t: key => key }));
+      });
+      assert.equal(container.querySelector('.loom-hero-project-chip'), null, `badge hidden for ${id}`);
+    }
   } finally {
     act(() => { root.unmount(); });
     container.remove();

@@ -211,9 +211,9 @@ var require_manifest = __commonJS({
       return (manifest?.projects || []).find((project) => project.id === projectId);
     }
     function defaultWorkspaceFor(manifest, projectId) {
-      return projectStartWorkspaceId(findProject(manifest, projectId));
+      return projectStartWorkspaceId2(findProject(manifest, projectId));
     }
-    function projectStartWorkspaceId(project) {
+    function projectStartWorkspaceId2(project) {
       if (project === void 0) return void 0;
       const preferred = project.defaultWorkspaceId;
       const members = project.members ?? [];
@@ -349,7 +349,7 @@ var require_manifest = __commonJS({
       normalizeInstructionMode,
       normalizeManifest,
       projectInstructionMode,
-      projectStartWorkspaceId,
+      projectStartWorkspaceId: projectStartWorkspaceId2,
       projectsContaining,
       pruneWorkspaceFromManifest: pruneWorkspaceFromManifest2,
       readManifest,
@@ -363,7 +363,7 @@ var require_manifest = __commonJS({
 // src/core/sections.cjs
 var require_sections = __commonJS({
   "src/core/sections.cjs"(exports2, module2) {
-    var { projectStartWorkspaceId } = require_manifest();
+    var { projectStartWorkspaceId: projectStartWorkspaceId2 } = require_manifest();
     function sessionVisible(summary, current, archived, projectionReady) {
       const delegated = summary.origin === "subagent";
       const shell = projectionReady === true && (summary.title === void 0 || summary.title === "") && summary.id !== current && summary.running !== true;
@@ -453,7 +453,7 @@ var require_sections = __commonJS({
           folders: (project.members || []).length,
           // Where the row's New chat starts. A declared starting folder only picks a
           // starting point; membership never privileges one folder during discovery.
-          startWorkspaceId: projectStartWorkspaceId(project),
+          startWorkspaceId: projectStartWorkspaceId2(project),
           sessions: collect([...explicitIds, ...memberIds])
         };
       });
@@ -1025,7 +1025,8 @@ var {
   IconLayersOutlineRegular,
   IconFolderCloseRegular,
   IconNewChatOutlineRegular,
-  IconCordisPluginOutlineRegular
+  IconAppsAddOutlineRegular,
+  IconSettingsOutlineRegular
 } = require("@deepseek-ai/dsh-client-ui-primitives");
 var h = React.createElement;
 var NS = "dsh-loom";
@@ -1037,7 +1038,12 @@ var {
   partitionSessionBuckets
 } = require_sections();
 var { createSearchPanel, PANEL_ID } = require_search_panel();
-var { mergeMembers, normalizeComparablePath: comparablePath, pruneWorkspaceFromManifest } = require_manifest();
+var {
+  mergeMembers,
+  normalizeComparablePath: comparablePath,
+  projectStartWorkspaceId,
+  pruneWorkspaceFromManifest
+} = require_manifest();
 var SANDBOX_DIR_PATTERN = /^\d{8}-\d{6}-[a-z0-9]{4,8}$/i;
 var dictionaries = {
   zh: {
@@ -1381,7 +1387,31 @@ var dictionaries = {
     deleteWorkspaceConfirm: "\u786E\u5B9A\u4ECE\u76EE\u5F55\u6C60\u79FB\u9664\u6587\u4EF6\u5939\u300C{title}\u300D\uFF1F",
     deleteWorkspaceUpdatesProjects: "\u4EE5\u4E0B\u9879\u76EE\u5C06\u81EA\u52A8\u79FB\u51FA\u8BE5\u6587\u4EF6\u5939\uFF1A{projects}",
     deleteWorkspaceDeletesProjects: "\u4EE5\u4E0B\u9879\u76EE\u4EC5\u5305\u542B\u8FD9 1 \u4E2A\u6587\u4EF6\u5939\uFF0C\u5C06\u8FDE\u540C\u9879\u76EE\u4E00\u8D77\u5220\u9664\uFF1A{projects}",
-    deleteWorkspaceKeepsFiles: "\u672C\u5730\u78C1\u76D8\u6587\u4EF6\u5939\u548C\u5DF2\u6709\u4F1A\u8BDD\u65E5\u5FD7\u4E0D\u4F1A\u88AB\u5220\u9664\u3002"
+    deleteWorkspaceKeepsFiles: "\u672C\u5730\u78C1\u76D8\u6587\u4EF6\u5939\u548C\u5DF2\u6709\u4F1A\u8BDD\u65E5\u5FD7\u4E0D\u4F1A\u88AB\u5220\u9664\u3002",
+    pluginTools: "\u63D2\u4EF6\u5DE5\u5177",
+    collapsePluginTools: "\u6536\u8D77\u63D2\u4EF6\u5DE5\u5177",
+    manageProjects: "\u9879\u76EE\u7BA1\u7406",
+    manageChats: "\u804A\u5929\u7BA1\u7406",
+    manageRecent: "\u89C6\u56FE\u4E0E\u5FEB\u6377\u7BA1\u7406",
+    manageGroupProjects: "\u9879\u76EE\u7BA1\u7406",
+    manageGroupView: "\u5217\u8868\u89C6\u56FE",
+    manageGroupChats: "\u804A\u5929\u7BA1\u7406",
+    manageGroupMode: "\u6A21\u5F0F",
+    manageGroupRecent: "\u6700\u8FD1\u89C6\u56FE",
+    manageGroupQuick: "\u5168\u5C40\u5FEB\u6377\u7BA1\u7406",
+    collapseAllGroups: "\u5168\u90E8\u6298\u53E0",
+    expandAllGroups: "\u5168\u90E8\u5C55\u5F00",
+    onlyPinnedSessions: "\u4EC5\u770B\u7F6E\u9876\u4F1A\u8BDD",
+    resetFilters: "\u91CD\u7F6E\u7B5B\u9009\u6761\u4EF6",
+    pinnedOnlyActive: "\u5DF2\u542F\u7528\uFF1A\u4EC5\u770B\u7F6E\u9876\u4F1A\u8BDD",
+    heroGroupProjects: "\u9879\u76EE",
+    heroGroupFolders: "\u72EC\u7ACB\u6587\u4EF6\u5939",
+    heroPureChat: "\u7EAF\u804A\u5929",
+    heroNewProject: "\u65B0\u5EFA\u9879\u76EE\u2026",
+    heroSearchPlaceholder: "\u641C\u7D22\u9879\u76EE\u6216\u6587\u4EF6\u5939",
+    heroNoResults: "\u6CA1\u6709\u5339\u914D\u7684\u9879\u76EE\u6216\u6587\u4EF6\u5939",
+    heroFolderCount: "{count} \u4E2A\u76EE\u5F55",
+    heroPreflightTip: "\u67E5\u770B\u65B0\u4F1A\u8BDD\u73AF\u5883"
   },
   en: {
     projects: "Projects",
@@ -1724,7 +1754,31 @@ var dictionaries = {
     deleteWorkspaceConfirm: "Remove folder \u201C{title}\u201D from the pool?",
     deleteWorkspaceUpdatesProjects: "This folder will be removed from: {projects}",
     deleteWorkspaceDeletesProjects: "These projects only have this folder and will be deleted too: {projects}",
-    deleteWorkspaceKeepsFiles: "Local folders and existing session logs on disk are not deleted."
+    deleteWorkspaceKeepsFiles: "Local folders and existing session logs on disk are not deleted.",
+    pluginTools: "Plugin tools",
+    collapsePluginTools: "Collapse plugin tools",
+    manageProjects: "Project management",
+    manageChats: "Chat management",
+    manageRecent: "View & quick actions",
+    manageGroupProjects: "Projects",
+    manageGroupView: "List view",
+    manageGroupChats: "Chats",
+    manageGroupMode: "Mode",
+    manageGroupRecent: "Recent view",
+    manageGroupQuick: "Quick actions",
+    collapseAllGroups: "Collapse all",
+    expandAllGroups: "Expand all",
+    onlyPinnedSessions: "Pinned only",
+    resetFilters: "Reset filters",
+    pinnedOnlyActive: "Showing pinned sessions only",
+    heroGroupProjects: "Projects",
+    heroGroupFolders: "Standalone folders",
+    heroPureChat: "Pure chat",
+    heroNewProject: "New project\u2026",
+    heroSearchPlaceholder: "Search projects or folders",
+    heroNoResults: "No matching projects or folders",
+    heroFolderCount: "{count} folders",
+    heroPreflightTip: "Inspect new session environment"
   }
 };
 var STYLES = `
@@ -1752,44 +1806,53 @@ var STYLES = `
   border-left: 3px solid var(--loom-silk, var(--dsw-alias-state-business-primary));
   background: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-state-business-primary)) 7%, var(--dsw-alias-bg-base));
   color: var(--dsw-alias-label-secondary);
-  font-size: 12px; line-height: 19px;
+  font-size: 12px; line-height: 18px;
   overflow-wrap: anywhere;
 }
 .loom-pf-strip {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
-  font-size: 12px; line-height: 20px;
+  font-size: 12px; line-height: 18px;
   color: var(--dsw-alias-label-secondary);
 }
 .loom-pf-tabs {
-  display: flex; gap: 4px; padding: 3px;
-  background: var(--dsw-alias-interactive-bg-hover);
-  border-radius: 10px;
+  display: flex; gap: 2px; padding: 2px;
+  background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 65%, transparent);
+  border-radius: var(--dsw-radius-md, 8px);
 }
 .loom-pf-tab {
   flex: 1 1 0;
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   appearance: none; border: none; background: transparent;
-  border-radius: 7px; padding: 6px 10px;
+  border-radius: calc(var(--dsw-radius-md, 8px) - 2px); padding: 6px 10px;
   font: inherit; font-size: 12px; line-height: 18px; font-weight: 500;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
+  transition:
+    background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .loom-pf-tab:hover { color: var(--dsw-alias-label-primary); }
+.loom-pf-tab:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
 .loom-pf-tab-active {
   background: var(--dsw-alias-bg-base);
   color: var(--dsw-alias-label-primary);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
 }
 .loom-pf-tab-badge {
-  font-size: 11px; line-height: 16px;
-  padding: 0 6px; border-radius: 999px;
-  background: var(--dsw-alias-interactive-bg-hover);
+  font-size: 12px; line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  padding: 0;
+  background: transparent;
   color: var(--dsw-alias-label-tertiary);
 }
 .loom-pf-tab-badge-warn {
   color: var(--dsw-alias-state-warn-primary);
   background: transparent;
-  border: 0.5px solid var(--dsw-alias-state-warn-primary);
+  border: none;
+  font-weight: 600;
 }
 .loom-pf-body {
   display: flex; flex-direction: column; gap: 8px;
@@ -1806,9 +1869,9 @@ var STYLES = `
 .loom-preflight-overview {
   display: grid; grid-template-columns: max-content minmax(0, 1fr);
   column-gap: 14px; row-gap: 10px; margin: 0; padding: 12px 14px;
-  background: var(--dsw-alias-bg-base);
-  border: 0.5px solid var(--dsw-alias-border-l3); border-radius: 10px;
-  font-size: 13px; line-height: 20px;
+  background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 45%, var(--dsw-alias-bg-base));
+  border: none; border-radius: 10px;
+  font-size: 13.5px; line-height: 20px;
 }
 .loom-preflight-overview dt {
   color: var(--dsw-alias-label-secondary);
@@ -1817,32 +1880,30 @@ var STYLES = `
 .loom-preflight-overview dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .loom-chip {
   display: inline-flex; align-items: center; gap: 4px;
-  padding: 1px 8px; border-radius: 999px;
-  font-size: 12px; line-height: 18px; font-weight: 500;
+  padding: 0; border: none; border-radius: 0;
+  font-size: 12px; line-height: 18px; font-weight: 600;
   color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-interactive-bg-hover);
-  border: 0.5px solid var(--dsw-alias-border-l3);
+  background: transparent;
 }
 .loom-chip-start {
-  font-size: 11px; line-height: 16px;
-  padding: 1px 7px; border-radius: 5px;
+  font-size: 12px; line-height: 16px;
+  padding: 0; border: none; border-radius: 0;
   color: var(--loom-silk, var(--dsw-alias-state-business-primary));
-  background: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-state-business-primary)) 12%, transparent);
+  background: transparent;
   font-weight: 500;
 }
 .loom-chip-ro {
-  font-size: 11px; line-height: 16px;
+  font-size: 12px; line-height: 16px;
   padding: 1px 7px; border-radius: 5px;
   color: var(--dsw-alias-state-warn-primary);
   background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 10%, transparent);
   border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 42%, transparent);
 }
 .loom-chip-rw {
-  font-size: 11px; line-height: 16px;
-  padding: 1px 7px; border-radius: 5px;
+  font-size: 12px; line-height: 16px;
+  padding: 0; border: none; border-radius: 0;
   color: var(--dsw-alias-label-secondary);
-  background: var(--dsw-alias-interactive-bg-hover);
-  border: 0.5px solid var(--dsw-alias-border-l3);
+  background: transparent;
 }
 .loom-preflight-callout {
   padding: 6px 10px;
@@ -1856,34 +1917,41 @@ var STYLES = `
 }
 .loom-preflight-list {
   margin: 0; padding: 0; list-style: none;
-  display: flex; flex-direction: column; gap: 8px;
+  display: flex; flex-direction: column; gap: 0;
 }
 .loom-preflight-item {
-  padding: 10px 12px;
-  background: var(--dsw-alias-bg-base);
-  border: 0.5px solid var(--dsw-alias-border-l3);
-  border-radius: 10px;
-  display: flex; flex-direction: column; gap: 5px;
+  padding: 10px 2px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.loom-preflight-item + .loom-preflight-item {
+  border-top: 0.5px solid var(--dsw-alias-border-l3);
 }
 .loom-preflight-row {
-  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
-  font-size: 13px; line-height: 20px; overflow-wrap: anywhere;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: 13.5px; line-height: 20px; overflow-wrap: anywhere;
 }
 .loom-preflight-row strong { font-weight: 600; min-width: 0; color: var(--dsw-alias-label-primary); }
-.loom-preflight-counts { margin-inline-start: auto; font-size: 11px; }
+.loom-preflight-counts {
+  margin-inline-start: auto;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
 .loom-pf-kind {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px; line-height: 16px;
+  font-size: 12px; line-height: 16px;
   color: var(--dsw-alias-label-tertiary);
 }
 .loom-pf-desc {
-  font-size: 12px; line-height: 19px;
+  font-size: 12px; line-height: 18px;
   color: var(--dsw-alias-label-secondary);
   overflow-wrap: anywhere;
 }
 .loom-pf-desc-source {
   margin-inline-start: 6px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--dsw-alias-label-tertiary);
 }
 .loom-pf-footer {
@@ -1892,20 +1960,20 @@ var STYLES = `
 .loom-preflight-source {
   flex: 1 1 auto; min-width: 0;
   color: var(--dsw-alias-label-tertiary); opacity: 0.82;
-  font-size: 11px; line-height: 16px;
+  font-size: 12px; line-height: 16px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .loom-preflight-rules {
-  flex: none; display: inline-flex; flex-wrap: wrap; gap: 4px;
+  flex: none; display: inline-flex; flex-wrap: wrap; gap: 6px;
 }
 .loom-rule-chip {
   display: inline-flex; align-items: center;
-  padding: 0 6px; border-radius: 4px;
+  padding: 0; border-radius: 0;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px; line-height: 16px;
+  font-size: 12px; line-height: 16px;
   color: var(--dsw-alias-label-secondary);
-  background: var(--dsw-alias-interactive-bg-hover);
+  background: transparent;
 }
 .loom-preflight-actions {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end;
@@ -1922,17 +1990,16 @@ var STYLES = `
   line-height: 19px;
 }
 .loom-row-meta {
-  font-size: 11px; line-height: 14px;
+  font-size: 12px; line-height: 16px;
   color: var(--dsw-alias-label-tertiary);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .loom-pin-tag {
   flex: none;
-  font-size: 10px; line-height: 14px;
-  padding: 0 4px; border-radius: 4px;
-  color: var(--dsw-alias-label-secondary);
-  background: var(--dsw-alias-interactive-bg-hover);
-  border: 0.5px solid var(--dsw-alias-border-l3);
+  font-size: 12px; line-height: 16px;
+  padding: 0; border: none; border-radius: 0;
+  color: var(--dsw-alias-label-tertiary);
+  background: transparent;
 }
 .loom-group-glyph-project {
   color: var(--loom-silk, color-mix(in srgb, var(--dsw-alias-state-business-primary) 82%, var(--dsw-alias-label-secondary)));
@@ -1943,7 +2010,7 @@ var STYLES = `
   width: calc(100% - var(--dsh-sidebar-row-padding, 12px) - 12px);
   height: 26px; box-sizing: border-box;
   appearance: none; background: transparent;
-  padding-inline: 7px calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px));
+  padding-inline: 11px calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px));
   border: none;
   border-inline: var(--dsh-sidebar-paint-inset, 3px) solid transparent;
   border-radius: var(--dsw-radius-md, 8px);
@@ -1960,7 +2027,7 @@ var STYLES = `
 }
 .loom-bucket-chevron {
   display: inline-flex; align-items: center; justify-content: center;
-  transition: transform 150ms var(--ds-ease-in-out);
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .loom-bucket-chevron-closed { transform: rotate(-90deg); }
 .loom-history-list {
@@ -1968,18 +2035,22 @@ var STYLES = `
 }
 .loom-history-list .loom-row {
   color: var(--dsw-alias-label-tertiary);
-  font-size: 13px;
+  font-size: 13.5px;
 }
-.loom-history-list .loom-row:hover,
-.loom-history-list .loom-row-current {
+.loom-history-list .loom-row:hover {
   background-color: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
+}
+.loom-history-list .loom-row-current {
+  background-color: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-state-business-primary)) 10%, var(--dsw-alias-interactive-bg-hover));
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
 }
 .loom-history-more {
   margin-inline-start: calc(var(--dsh-sidebar-row-padding, 12px) + 12px);
   width: calc(100% - var(--dsh-sidebar-row-padding, 12px) - 12px);
   height: 26px; box-sizing: border-box;
-  padding-inline: 7px calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px));
+  padding-inline: 11px calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px));
   border: none;
   border-inline: var(--dsh-sidebar-paint-inset, 3px) solid transparent;
   border-radius: var(--dsw-radius-md, 8px);
@@ -2004,7 +2075,7 @@ var STYLES = `
   background: var(--dsw-alias-bg-base);
   border: 0.5px solid var(--dsw-alias-border-l3);
   color: var(--dsw-alias-label-primary);
-  font: inherit; font-size: 13px; line-height: 20px;
+  font: inherit; font-size: 13.5px; line-height: 20px;
   cursor: pointer; text-align: left;
 }
 .loom-assign-option:hover {
@@ -2076,7 +2147,7 @@ var STYLES = `
    the anonymous text box untruncated, so a long folder name simply overflows. */
 .loom-pick-name {
   display: flex; align-items: baseline; gap: 6px;
-  font-size: 14px; line-height: 20px;
+  font-size: 13.5px; line-height: 20px;
 }
 .loom-pick-title {
   min-width: 0;
@@ -2099,7 +2170,7 @@ var STYLES = `
   border-radius: 6px;
   padding: 0 7px;
   font: inherit;
-  font-size: 11px; line-height: 18px;
+  font-size: 12px; line-height: 18px;
   cursor: pointer;
 }
 .loom-pick-role-btn:hover {
@@ -2112,11 +2183,83 @@ var STYLES = `
 }
 .loom-mode-options {
   display: flex; flex-wrap: wrap; gap: 14px;
-  font-size: 13px; line-height: 20px;
+  font-size: 13.5px; line-height: 20px;
 }
 .loom-mode-option {
   display: inline-flex; align-items: center; gap: 6px;
   cursor: pointer;
+}
+.loom-select {
+  width: 100%;
+  height: 34px;
+  box-sizing: border-box;
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 0 30px 0 10px;
+  border-radius: var(--dsw-radius-md, 8px);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  background-color: var(--dsw-alias-bg-base);
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--dsw-alias-label-tertiary) 50%),
+    linear-gradient(135deg, var(--dsw-alias-label-tertiary) 50%, transparent 50%);
+  background-position:
+    calc(100% - 15px) 50%,
+    calc(100% - 10px) 50%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 20px;
+  cursor: pointer;
+  transition:
+    border-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.loom-select:hover { border-color: var(--dsw-alias-border-l1); }
+.loom-select:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -1px;
+  border-color: var(--dsw-alias-state-business-primary);
+}
+.loom-seg-group {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--dsw-radius-md, 8px);
+  background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 65%, transparent);
+}
+.loom-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  padding: 6px 10px;
+  border: none;
+  border-radius: calc(var(--dsw-radius-md, 8px) - 2px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 400;
+  text-align: center;
+  cursor: pointer;
+  transition:
+    background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.loom-seg-btn:hover { color: var(--dsw-alias-label-primary); }
+.loom-seg-btn:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+.loom-seg-btn-active {
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
 }
 .loom-preflight-note {
   margin-top: 4px;
@@ -2155,12 +2298,12 @@ var STYLES = `
   border: 0.5px solid var(--dsw-alias-border-l3);
   color: var(--dsw-alias-label-secondary);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px; line-height: 18px;
+  font-size: 12px; line-height: 18px;
 }
 .loom-profile-source {
   flex: none;
   padding: 0 6px; border-radius: 5px;
-  font-size: 11px; line-height: 18px;
+  font-size: 12px; line-height: 18px;
   color: var(--dsw-alias-label-tertiary);
   border: 0.5px solid var(--dsw-alias-border-l3);
 }
@@ -2213,89 +2356,149 @@ var STYLES = `
         \xB7 every step is 8px (8 \u2192 16 \u2192 24), so depth needs no guesswork.
       A flat list distinguished only by a larger left padding \u2014 what this
       replaced \u2014 showed no structure at all. */
-/* \u2500\u2500 Scheme A: top toolbar collapse (DSH 0.3 sidebar.panellist) \u2500\u2500\u2500\u2500\u2500\u2500 */
-[data-sidebar-scrollport] > nav {
-  transition:
-    max-height 200ms var(--ds-ease-in-out),
-    opacity 160ms var(--ds-ease-in-out),
-    margin 200ms var(--ds-ease-in-out);
+/* \u2500\u2500 Scheme A + B2: top toolbar collapse (zero-reflow) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */
+@keyframes loom-nav-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+[data-sidebar-scrollport]:not([data-loom-tools-collapsed="true"]) > nav {
+  animation: loom-nav-fade 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 [data-sidebar-scrollport][data-loom-tools-collapsed="true"] > nav {
-  max-height: 0 !important;
-  opacity: 0 !important;
+  display: none !important;
+}
+div:has(> [data-sidebar-scrollport][data-loom-tools-collapsed="true"]),
+div:has(> [data-sidebar-scrollport]:not(:has(> nav))) {
   margin-top: 0 !important;
-  margin-bottom: 0 !important;
-  padding-top: 0 !important;
-  padding-bottom: 0 !important;
-  overflow: hidden !important;
-  pointer-events: none !important;
+}
+[data-sidebar-scrollport][data-loom-tools-collapsed="true"],
+[data-sidebar-scrollport]:not(:has(> nav)) {
+  grid-template-rows: 0px max-content 0px max-content !important;
 }
 @media (prefers-reduced-motion: reduce) {
-  [data-sidebar-scrollport] > nav { transition: none; }
+  [data-sidebar-scrollport] > nav,
+  .loom-new-chat-cta,
+  .loom-tile-btn,
+  .loom-tools-toggle,
+  .loom-gear-icon,
+  .loom-tab-thumb,
+  .loom-tab,
+  .loom-search,
+  .loom-pf-tab,
+  .loom-seg-btn,
+  .loom-bucket-chevron,
+  .loom-group-chevron,
+  .loom-row,
+  .loom-row-silk,
+  .loom-silk-pill,
+  .loom-hero-project-chip,
+  .loom-select {
+    transition: none;
+    animation: none;
+  }
 }
-.loom-tools-toggle {
+
+/* Row 1: soft-tinted primary CTA beside unified 36px square icon tile. */
+.loom-new-chat-cta {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-md);
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 26%, var(--dsw-alias-border-l3));
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 7%, var(--dsw-alias-button-elevated-fill, var(--dsw-alias-bg-base)));
+  color: var(--dsw-alias-label-primary);
+  font-size: 13.5px;
+  line-height: 20px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  transition:
+    background-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 90ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.loom-new-chat-cta:hover {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 11%, var(--dsw-alias-button-elevated-fill, var(--dsw-alias-bg-base)));
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 40%, var(--dsw-alias-border-l3));
+}
+.loom-new-chat-cta:active {
+  transform: scale(0.985);
+}
+.loom-new-chat-cta:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+.loom-new-chat-cta-icon {
+  flex: none;
+  display: inline-flex;
+  color: var(--dsw-alias-state-business-primary);
+}
+.loom-new-chat-cta-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.loom-tile-btn {
   flex: none;
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  height: 38px;
-  padding: 0 9px;
-  border: 0.5px solid var(--dsw-alias-border-l3);
-  border-radius: var(--dsw-radius-md);
-  background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 50%, var(--dsw-alias-button-elevated-fill, var(--dsw-alias-bg-base)));
-  color: var(--dsw-alias-label-primary);
-  cursor: pointer;
+  width: 36px;
+  height: 34px;
+  padding: 0;
   box-sizing: border-box;
-  transition:
-    background 150ms var(--ds-ease-in-out),
-    color 150ms var(--ds-ease-in-out),
-    border-color 150ms var(--ds-ease-in-out);
-}
-.loom-tools-toggle-collapsed {
+  border: 1px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-md);
   background: var(--dsw-alias-button-elevated-fill, var(--dsw-alias-bg-base));
   color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  transition:
+    background-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 90ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-.loom-tools-toggle:hover {
+.loom-tile-btn:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
+  border-color: var(--dsw-alias-border-l4);
   color: var(--dsw-alias-label-primary);
 }
-.loom-tools-toggle:focus-visible {
+.loom-tile-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+.loom-tile-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.loom-tile-btn:focus-visible {
   outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: -2px;
 }
-.loom-tools-chevron {
+.loom-tile-btn[aria-expanded="true"],
+.loom-tile-active {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, var(--dsw-alias-button-elevated-fill, var(--dsw-alias-bg-base)));
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 35%, var(--dsw-alias-border-l3));
+  color: var(--dsw-alias-state-business-primary);
+}
+.loom-tools-toggle {
+  height: 36px;
+}
+.loom-gear-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--dsw-alias-label-tertiary);
-  transition: transform 180ms var(--ds-ease-in-out), color 150ms var(--ds-ease-in-out);
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-.loom-tools-toggle:hover .loom-tools-chevron {
-  color: var(--dsw-alias-label-secondary);
-}
-.loom-tools-toggle-collapsed .loom-tools-chevron {
-  transform: rotate(180deg);
-}
-.loom-tools-badge {
-  position: absolute;
-  top: -5px;
-  right: -5px;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 999px;
-  border: 1px solid var(--dsw-alias-border-l3);
-  background: var(--dsw-alias-bg-base);
-  color: var(--dsw-alias-label-secondary);
-  font-size: 10px;
-  line-height: 14px;
-  font-weight: 600;
-  text-align: center;
-  box-sizing: border-box;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
-  pointer-events: none;
+.loom-manage-btn[aria-expanded="true"] .loom-gear-icon {
+  transform: rotate(45deg);
 }
 
 .loom-sidebar {
@@ -2305,9 +2508,9 @@ var STYLES = `
   display: flex;
   flex-direction: column;
   height: 100%;
-  padding: 4px 0 8px;
+  padding: 0 0 8px;
   color: var(--dsw-alias-label-primary);
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 20px;
 }
 .loom-sidebar-top {
@@ -2320,7 +2523,22 @@ var STYLES = `
   min-height: 0;
   overflow-y: auto;
   scrollbar-gutter: stable;
+  contain: layout style;
+  padding-top: 6px;
   padding-bottom: 12px;
+}
+
+/* Row 2: global search bar aligned with Row 1 36px right rail. */
+.loom-search-row {
+  flex: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 36px;
+  gap: 6px;
+  align-items: center;
+  margin: 0 calc(var(--dsh-sidebar-paint-inset, 3px) + 1px) 6px;
+}
+.loom-search-row-solo {
+  grid-template-columns: minmax(0, 1fr);
 }
 .loom-search {
   flex: none;
@@ -2328,23 +2546,21 @@ var STYLES = `
   align-items: center;
   gap: 6px;
   box-sizing: border-box;
-  height: 32px;
-  margin: 0 var(--dsh-sidebar-paint-inset, 3px) 8px;
-  padding: 0 4px 0 calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px));
-  border: none;
+  height: 34px;
+  margin: 0;
+  padding: 0 6px 0 11px;
+  border: 1px solid var(--dsw-alias-border-l3);
   border-radius: var(--dsw-radius-md);
   background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 55%, transparent);
   color: var(--dsw-alias-label-secondary);
-  outline: 0.5px solid var(--dsw-alias-border-l3);
-  outline-offset: -0.5px;
   transition:
-    background 150ms var(--ds-ease-in-out),
-    outline-color 150ms var(--ds-ease-in-out);
+    background-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-.loom-search:hover { outline-color: var(--dsw-alias-border-l4); }
+.loom-search:hover { border-color: var(--dsw-alias-border-l4); }
 .loom-search:focus-within {
   background: var(--dsw-alias-bg-base);
-  outline-color: var(--dsw-alias-state-business-primary);
+  border-color: var(--dsw-alias-state-business-primary);
 }
 .loom-search-icon {
   flex: none;
@@ -2362,18 +2578,23 @@ var STYLES = `
   border: none;
   outline: none;
   background: transparent;
-  font-size: 13px;
-  line-height: 18px;
+  font-size: 13.5px;
+  line-height: 20px;
   color: var(--dsw-alias-label-primary);
 }
 .loom-search-input::placeholder { color: var(--dsw-alias-label-tertiary); }
-.loom-search-clear, .loom-search-entry {
+.loom-search-input::-webkit-search-cancel-button,
+.loom-search-input::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+.loom-search-clear {
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   padding: 0;
   border: none;
   border-radius: var(--dsw-radius-sm);
@@ -2381,31 +2602,56 @@ var STYLES = `
   cursor: pointer;
   color: var(--dsw-alias-label-secondary);
 }
-.loom-search-clear:hover,
-.loom-search-entry:not(:disabled):hover {
+.loom-search-clear:hover {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
 }
-.loom-search-entry:disabled { opacity: .55; cursor: default; }
 
-/* Three-way compact segmented tabs below the search bar. */
-.loom-tabs {
+/* Row 3: three-way segmented tabs with GPU-composited sliding thumb + Manage tile. */
+.loom-tabs-row {
   flex: none;
   display: grid;
+  grid-template-columns: minmax(0, 1fr) 36px;
+  gap: 6px;
+  align-items: center;
+  margin: 0 calc(var(--dsh-sidebar-paint-inset, 3px) + 1px) 0;
+  padding-bottom: 8px;
+  border-bottom: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l3) 75%, transparent);
+}
+.loom-tabs {
+  position: relative;
+  display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 2px;
-  margin: 0 var(--dsh-sidebar-paint-inset, 3px) 6px;
+  gap: 0;
+  height: 34px;
+  margin: 0;
   padding: 2px;
+  box-sizing: border-box;
+  border: 1px solid var(--dsw-alias-border-l3);
   border-radius: var(--dsw-radius-md);
-  background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 60%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 55%, transparent);
+}
+.loom-tab-thumb {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc((100% - 4px) / 3);
+  border-radius: calc(var(--dsw-radius-md) - 2px);
+  background: var(--dsw-alias-bg-base);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  pointer-events: none;
+  transform: translateX(calc(var(--loom-tab-idx, 1) * 100%));
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .loom-tab {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
   min-width: 0;
-  height: 28px;
+  height: 100%;
   padding: 0 4px;
   border: none;
   border-radius: calc(var(--dsw-radius-md) - 2px);
@@ -2416,80 +2662,22 @@ var STYLES = `
   font-weight: 400;
   cursor: pointer;
   white-space: nowrap;
-  transition:
-    background 150ms var(--ds-ease-in-out),
-    color 150ms var(--ds-ease-in-out),
-    box-shadow 150ms var(--ds-ease-in-out);
+  transition: color 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .loom-tab:hover { color: var(--dsw-alias-label-primary); }
+.loom-tab:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
 .loom-tab-active {
-  background: var(--dsw-alias-bg-base);
   color: var(--dsw-alias-label-primary);
   font-weight: 500;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
 }
-.loom-tab-glyph {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-.loom-tab-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.loom-tab-count {
-  flex: none;
-  font-size: 11px;
-  line-height: 14px;
-  font-weight: 400;
-  color: var(--dsw-alias-label-tertiary);
-}
-.loom-tab-active .loom-tab-count { color: var(--dsw-alias-label-secondary); }
-
-.loom-tab-bar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  height: 28px;
-  margin-bottom: 6px;
-  padding: 0 6px 4px var(--dsh-sidebar-row-padding, 12px);
-  border-bottom: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l3) 75%, transparent);
-  color: var(--dsw-alias-label-tertiary);
+.loom-pinned-banner {
+  padding: 4px var(--dsh-sidebar-row-padding, 12px) 2px;
   font-size: 12px;
   line-height: 18px;
-}
-.loom-tab-bar-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 500;
-}
-.loom-tab-bar-actions {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-.loom-tab-action-btn {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: none;
-  border-radius: var(--dsw-radius-sm);
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  cursor: pointer;
-}
-.loom-tab-action-btn:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-label-tertiary);
 }
 .loom-switch-hint {
   display: inline-flex;
@@ -2514,7 +2702,7 @@ var STYLES = `
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
 }
 .loom-advanced-header { margin-bottom: 24px; }
-.loom-advanced-header h1 { margin: 0; font-size: 25px; font-weight: 650; }
+.loom-advanced-header h1 { margin: 0; font-size: 24px; font-weight: 650; }
 .loom-advanced-query input, .loom-advanced-filters select, .loom-advanced-button {
   background: var(--dsw-alias-bg-base); color: inherit;
   border: 1px solid var(--dsw-alias-border-l3); border-radius: 8px; padding: 8px 12px; font: inherit;
@@ -2536,7 +2724,7 @@ var STYLES = `
 .loom-advanced-title { padding: 0; font-weight: 650; text-align: start; overflow-wrap: anywhere; }
 .loom-advanced-meta { color: var(--dsw-alias-label-secondary); font-size: 12px; margin-top: 4px; }
 .loom-advanced-hit {
-  display: grid; grid-template-columns: 2.5em minmax(0, 1fr); gap: 8px; font-size: 13px;
+  display: grid; grid-template-columns: 2.5em minmax(0, 1fr); gap: 8px; font-size: 13.5px;
   width: 100%; text-align: start; border-radius: 8px; padding: 9px 10px; margin-top: 7px; line-height: 1.55;
 }
 .loom-advanced-hit:hover { background: var(--dsw-alias-interactive-bg-hover); }
@@ -2575,6 +2763,10 @@ var STYLES = `
   color: var(--dsw-alias-label-primary);
 }
 .loom-group-head:hover { background-color: var(--dsw-alias-interactive-bg-hover); }
+.loom-group-head:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
 .loom-group-name {
   flex: 1; min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -2587,18 +2779,26 @@ var STYLES = `
 }
 .loom-claimed-pill {
   display: inline-flex; align-items: center; gap: 4px;
-  max-width: 96px; height: 20px; padding: 0 6px;
+  max-width: 112px; height: 22px; padding: 0 7px;
   border-radius: 999px;
   border: 0.5px solid color-mix(in srgb, var(--loom-silk, var(--dsw-alias-border-l3)) 32%, transparent);
   background: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-interactive-bg-hover)) 9%, transparent);
   color: var(--dsw-alias-label-secondary);
-  font: inherit; font-size: 11px; line-height: 16px;
+  font: inherit; font-size: 12px; line-height: 16px;
   cursor: pointer; white-space: nowrap;
+  transition:
+    background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .loom-claimed-pill:hover {
   color: var(--dsw-alias-label-primary);
   background: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-interactive-bg-hover)) 18%, transparent);
   border-color: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-border-l3)) 55%, transparent);
+}
+.loom-claimed-pill:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -1px;
 }
 .loom-claimed-pill-label {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -2616,11 +2816,11 @@ var STYLES = `
 .loom-group-workspace > .loom-children::before { background: var(--dsw-alias-border-l3); }
 .loom-standalone-badge {
   flex: none;
-  font-size: 10.5px; line-height: 15px;
-  padding: 0 6px; border-radius: 999px;
+  font-size: 12px; line-height: 16px;
+  padding: 1px 6px; border-radius: 999px;
   color: var(--dsw-alias-label-secondary);
-  background: var(--dsw-alias-interactive-bg-hover);
-  border: 0.5px solid var(--dsw-alias-border-l3);
+  background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 85%, transparent);
+  border: none;
   white-space: nowrap;
 }
 .loom-group-head:hover .loom-standalone-badge,
@@ -2657,12 +2857,12 @@ var STYLES = `
   text-align: center;
 }
 .loom-picker-empty-title {
-  font-size: 13px; line-height: 20px; font-weight: 500;
+  font-size: 13.5px; line-height: 20px; font-weight: 500;
   color: var(--dsw-alias-label-primary);
 }
 .loom-pick-pending {
   flex: none;
-  font-size: 10.5px; line-height: 15px;
+  font-size: 12px; line-height: 16px;
   padding: 0 6px; border-radius: 5px;
   color: var(--dsw-alias-state-business-primary);
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
@@ -2724,7 +2924,7 @@ var STYLES = `
   border-radius: 8px;
   border: 0.5px solid var(--dsw-alias-border-l3);
   background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 45%, var(--dsw-alias-bg-base));
-  font-size: 12.5px; line-height: 18px;
+  font-size: 12px; line-height: 18px;
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
 }
@@ -2735,18 +2935,19 @@ var STYLES = `
 }
 .loom-organize-toolbar-btns { display: inline-flex; align-items: center; gap: 6px; }
 .loom-organize-meta {
-  font-size: 11.5px; line-height: 17px;
+  font-size: 12px; line-height: 18px;
+  font-variant-numeric: tabular-nums;
   color: var(--dsw-alias-label-tertiary);
 }
 .loom-manage-list {
   display: flex; flex-direction: column;
   max-height: 380px; overflow-y: auto;
-  border: 0.5px solid var(--dsw-alias-border-l3);
-  border-radius: 12px;
+  border: none;
+  border-radius: 0;
 }
 .loom-manage-row {
-  padding: 10px 12px;
-  display: flex; flex-direction: column; gap: 6px;
+  padding: 10px 2px;
+  display: flex; flex-direction: column; gap: 5px;
 }
 .loom-manage-row + .loom-manage-row { border-top: 0.5px solid var(--dsw-alias-border-l3); }
 .loom-manage-head {
@@ -2760,10 +2961,14 @@ var STYLES = `
   color: var(--dsw-alias-label-primary);
   overflow-wrap: anywhere;
 }
-.loom-manage-tags { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.loom-manage-tags { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.loom-manage-meta-inline {
+  font-size: 12px; line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
 .loom-manage-tag {
-  font-size: 10.5px; line-height: 16px;
-  padding: 0 6px; border-radius: 5px;
+  font-size: 12px; line-height: 16px;
+  padding: 1px 6px; border-radius: 5px;
   color: var(--dsw-alias-label-secondary);
   background: var(--dsw-alias-interactive-bg-hover);
   border: 0.5px solid var(--dsw-alias-border-l3);
@@ -2775,7 +2980,7 @@ var STYLES = `
 }
 .loom-manage-path {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11.5px; line-height: 17px;
+  font-size: 12px; line-height: 18px;
   color: var(--dsw-alias-label-tertiary);
   overflow-wrap: anywhere;
 }
@@ -2801,7 +3006,7 @@ var STYLES = `
 .loom-group-glyph { display: inline-flex; align-items: center; justify-content: center; }
 .loom-group-chevron {
   display: none; align-items: center; justify-content: center;
-  transition: transform 150ms var(--ds-ease-in-out);
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .loom-group-head:hover .loom-group-glyph,
 .loom-group-head:focus-visible .loom-group-glyph,
@@ -2825,22 +3030,26 @@ var STYLES = `
   bottom: 6px;
   left: calc(var(--dsh-sidebar-row-padding, 12px) + 7.5px);
   width: 1px;
-  background: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-border-l3)) 32%, var(--dsw-alias-border-l3));
+  background: color-mix(in srgb, var(--dsw-alias-border-l3) 90%, transparent);
   pointer-events: none;
 }
 .loom-group-project > .loom-children::before {
-  background: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-border-l3)) 34%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-border-l3) 90%, transparent);
 }
 .loom-children .loom-row {
   margin-inline-start: calc(var(--dsh-sidebar-row-padding, 12px) + 12px);
   width: calc(100% - var(--dsh-sidebar-row-padding, 12px) - 12px);
   --loom-indent: 0px;
-  padding-inline-start: 7px;
+  padding-inline-start: 11px;
 }
 .loom-children-flat { display: flex; flex-direction: column; }
-.loom-children-flat .loom-row { --loom-indent: 0px; }
+.loom-children-flat .loom-row {
+  --loom-indent: 0px;
+  padding-inline-start: calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px) + 2px);
+}
 
 .loom-row {
+  position: relative;
   display: flex; align-items: center; gap: 6px;
   width: 100%; min-height: 32px; box-sizing: border-box;
   padding-block: 4px;
@@ -2853,12 +3062,38 @@ var STYLES = `
   color: color-mix(in srgb, var(--dsw-alias-label-primary) 86%, var(--dsw-alias-label-secondary));
   cursor: pointer; text-align: left; user-select: none;
   font-size: 13.5px; line-height: 20px;
-  transition: opacity 140ms ease, background-color 120ms ease;
+  transition:
+    opacity 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-.loom-row:hover,
-.loom-row-current {
+.loom-row:hover {
   background-color: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
+}
+.loom-row:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+.loom-row-current {
+  background-color: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-state-business-primary)) 10%, var(--dsw-alias-interactive-bg-hover));
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+.loom-row-current:not(.loom-row-with-silk)::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 6px;
+  bottom: 6px;
+  width: 2.5px;
+  border-radius: 999px;
+  background: var(--loom-silk, var(--dsw-alias-state-business-primary));
+  pointer-events: none;
+}
+.loom-children .loom-row-current:not(.loom-row-with-silk)::before {
+  left: -8.25px;
+  top: 4px;
+  bottom: 4px;
 }
 .loom-row-soft-dim { opacity: 0.56; }
 .loom-row-silk {
@@ -2866,20 +3101,24 @@ var STYLES = `
   padding: 0; border: none; cursor: pointer;
   background: var(--loom-silk, color-mix(in srgb, var(--dsw-alias-label-tertiary) 45%, transparent));
   opacity: 0.78;
-  transition: width 120ms ease, height 120ms ease, opacity 120ms ease;
+  transition:
+    width 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .loom-row:hover .loom-row-silk,
-.loom-row-linked .loom-row-silk {
+.loom-row-linked .loom-row-silk,
+.loom-row-current.loom-row-with-silk .loom-row-silk {
   width: 3.5px; height: 18px; opacity: 1;
 }
 .loom-origin-pill {
   display: inline-flex; align-items: center; gap: 4px;
-  max-width: 108px; height: 20px; padding: 0 7px;
+  max-width: 112px; height: 22px; padding: 0 7px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-label-tertiary)) 12%, transparent);
   border: 0.5px solid color-mix(in srgb, var(--loom-silk, var(--dsw-alias-border-l3)) 30%, transparent);
   color: var(--dsw-alias-label-secondary);
-  font-size: 11px; line-height: 16px;
+  font-size: 12px; line-height: 16px;
   white-space: nowrap;
 }
 .loom-origin-pill-label {
@@ -2893,17 +3132,24 @@ var STYLES = `
 .loom-silk-filters::-webkit-scrollbar { display: none; }
 .loom-silk-pill {
   flex: none; display: inline-flex; align-items: center; gap: 5px;
-  height: 22px; padding: 0 8px; border-radius: 999px;
+  height: 24px; padding: 0 9px; border-radius: 999px;
   border: 0.5px solid var(--dsw-alias-border-l3);
   background: transparent;
   color: var(--dsw-alias-label-secondary);
-  font: inherit; font-size: 11.5px; line-height: 16px;
+  font: inherit; font-size: 12px; line-height: 16px;
   cursor: pointer; white-space: nowrap;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition:
+    background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .loom-silk-pill:hover {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
+}
+.loom-silk-pill:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -1px;
 }
 .loom-silk-pill-active {
   color: var(--dsw-alias-label-primary); font-weight: 500;
@@ -2918,7 +3164,7 @@ var STYLES = `
 .loom-weft-divider {
   display: flex; align-items: center; gap: 8px;
   padding: 8px var(--dsh-sidebar-row-padding, 12px) 3px;
-  font-size: 11px; line-height: 16px; font-weight: 500;
+  font-size: 12px; line-height: 16px; font-weight: 500;
   color: var(--dsw-alias-label-tertiary);
   user-select: none;
 }
@@ -2931,11 +3177,11 @@ var STYLES = `
   display: flex; flex-direction: column; gap: 6px;
   padding: 18px var(--dsh-sidebar-row-padding, 12px);
   color: var(--dsw-alias-label-tertiary);
-  font-size: 12.5px; line-height: 18px;
+  font-size: 12px; line-height: 18px;
 }
 .loom-chat-empty-path {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px; line-height: 16px;
+  font-size: 12px; line-height: 18px;
   color: var(--dsw-alias-label-tertiary); opacity: 0.78;
   overflow-wrap: anywhere;
 }
@@ -2949,6 +3195,7 @@ var STYLES = `
 }
 .loom-time {
   flex: none; font-size: 12px; line-height: 20px;
+  font-variant-numeric: tabular-nums;
   color: var(--dsw-alias-label-tertiary);
 }
 
@@ -2978,12 +3225,16 @@ var STYLES = `
   background: transparent; color: var(--dsw-alias-label-tertiary); cursor: pointer;
 }
 .loom-icon-btn:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
+.loom-icon-btn:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -1px;
+}
 
 .loom-more {
   margin-inline-start: calc(var(--dsh-sidebar-row-padding, 12px) + 12px);
   width: calc(100% - var(--dsh-sidebar-row-padding, 12px) - 12px);
   height: 26px; box-sizing: border-box;
-  padding-inline: 7px calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px));
+  padding-inline: 11px calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px));
   border: none;
   border-inline: var(--dsh-sidebar-paint-inset, 3px) solid transparent;
   border-radius: var(--dsw-radius-md, 8px);
@@ -3045,7 +3296,7 @@ var STYLES = `
 }
 .loom-storage-path {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11.5px; line-height: 17px;
+  font-size: 12px; line-height: 18px;
   color: var(--dsw-alias-label-secondary);
   overflow-wrap: anywhere;
 }
@@ -3054,7 +3305,7 @@ var STYLES = `
 }
 .loom-check-row {
   display: flex; align-items: flex-start; gap: 8px;
-  font-size: 12.5px; line-height: 18px;
+  font-size: 12px; line-height: 18px;
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
 }
@@ -3078,28 +3329,103 @@ var STYLES = `
 .loom-graduate-file-name {
   flex: 1 1 auto; min-width: 0;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11.5px;
+  font-size: 12px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .loom-graduate-file-size {
   flex: none;
-  font-size: 11px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
   color: var(--dsw-alias-label-tertiary);
 }
 .loom-temp-summary {
   display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
   padding: 10px 12px;
   border-radius: 10px;
-  border: 0.5px solid var(--dsw-alias-border-l3);
-  background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 45%, var(--dsw-alias-bg-base));
+  border: none;
+  background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 55%, var(--dsw-alias-bg-base));
 }
 .loom-safety-note {
-  padding: 7px 10px;
-  border-radius: 8px;
-  border: 0.5px solid var(--dsw-alias-border-l3);
-  background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 40%, var(--dsw-alias-bg-base));
+  padding: 0 2px;
+  border-radius: 0;
+  border: none;
+  background: transparent;
   font-size: 12px; line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.loom-hero-picker-menu {
+  min-width: 240px;
+}
+.loom-hero-menu-proj-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.loom-hero-menu-label {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+}
+.loom-hero-menu-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.loom-hero-menu-meta {
+  flex: none;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+.loom-hero-project-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  min-height: 28px;
+  padding: 0 9px;
+  border: 0.5px solid color-mix(in srgb, var(--loom-silk, var(--dsw-alias-state-business-primary)) 24%, var(--dsw-alias-border-l3));
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-state-business-primary)) 6%, transparent);
   color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.loom-hero-project-chip:hover {
+  background: color-mix(in srgb, var(--loom-silk, var(--dsw-alias-state-business-primary)) 12%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+.loom-hero-project-chip:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 42%, transparent);
+  outline-offset: 2px;
+}
+.loom-hero-project-chip-icon {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--loom-silk, var(--dsw-alias-state-business-primary));
+}
+.loom-hero-project-chip-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.loom-hero-project-chip-count {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
 }`;
 function installStyles() {
   const id = "loom-styles";
@@ -4335,7 +4661,7 @@ function summarizeNoiseDirs(noiseSummary) {
   }
   return { count: 0, bytes: 0, entries: [] };
 }
-function SessionRow({
+var SessionRow = React.memo(function SessionRow2({
   summary,
   current,
   pinned = false,
@@ -4344,12 +4670,16 @@ function SessionRow({
   showSilk = false,
   silkColor = null,
   onSilkClick,
+  silkFilterTarget,
+  onSilkFilter,
   originLabel,
   linked = false,
   softDim = false,
   onMouseEnter,
   onMouseLeave,
+  onHoverProject,
   onClick,
+  onOpen,
   onRename,
   onFork,
   onArchive,
@@ -4376,6 +4706,10 @@ function SessionRow({
     { id: "migrate", label: t("migrate"), icon: h(IconShareOutlineRegular, { size: 16 }) },
     { id: "archive", label: t("archive"), icon: h(IconArchiveOutlineRegular, { size: 16 }) }
   ];
+  const handleOpen = () => {
+    if (onOpen) onOpen(summary.id);
+    else if (onClick) onClick();
+  };
   return h(
     "div",
     {
@@ -4386,18 +4720,19 @@ function SessionRow({
       className: [
         "loom-row",
         current === true ? "loom-row-current" : "",
+        showSilk === true ? "loom-row-with-silk" : "",
         menuOpen ? "loom-menu-open" : "",
         linked ? "loom-row-linked" : "",
         softDim ? "loom-row-soft-dim" : ""
       ].filter((part) => part.length > 0).join(" "),
       title: (subtitle || tooltipHint) && (subtitle || tooltipHint) !== title ? `${title} \u2014 ${subtitle || tooltipHint}` : title,
-      onClick,
-      onMouseEnter,
-      onMouseLeave,
+      onClick: handleOpen,
+      onMouseEnter: onHoverProject ? () => onHoverProject(summary.projectId || null) : onMouseEnter,
+      onMouseLeave: onHoverProject ? () => onHoverProject(null) : onMouseLeave,
       onKeyDown: (event) => {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
-          onClick();
+          handleOpen();
         }
       }
     },
@@ -4409,7 +4744,8 @@ function SessionRow({
       title: originLabel || void 0,
       onClick: (event) => {
         event.stopPropagation();
-        if (onSilkClick) onSilkClick();
+        if (onSilkFilter && silkFilterTarget !== void 0) onSilkFilter(silkFilterTarget);
+        else if (onSilkClick) onSilkClick();
       }
     }),
     summary.running === true && h(
@@ -4455,8 +4791,8 @@ function SessionRow({
       })
     )
   );
-}
-function LoomGroup({
+});
+var LoomGroup = React.memo(function LoomGroup2({
   row,
   kind = "workspace",
   standaloneTag = false,
@@ -4470,6 +4806,7 @@ function LoomGroup({
   onToggleExpand,
   onOpen,
   onNew,
+  onStartSession,
   onRename,
   onFork,
   onArchive,
@@ -4479,6 +4816,12 @@ function LoomGroup({
   pinnedIds,
   searched = false,
   workspaceTitleByPath,
+  onPreflightProject,
+  onEditProject,
+  onDeleteProject,
+  onConvertWorkspace,
+  onRenameWorkspace,
+  onDeleteWorkspace,
   currentId,
   t
 }) {
@@ -4490,6 +4833,44 @@ function LoomGroup({
   const [historyOpen, setHistoryOpen] = React.useState(false);
   const [historyShowAll, setHistoryShowAll] = React.useState(false);
   const GroupIcon = kind === "project" ? IconLayersOutlineRegular : IconFolderCloseRegular;
+  const effectiveMenu = menu !== void 0 ? menu : kind === "project" ? {
+    label: t("projectActions"),
+    items: [
+      { id: "preflight", label: t("preflight"), icon: h(IconListPenOutlineRegular, null) },
+      { id: "edit", label: t("edit"), icon: h(IconEditOutlineRegular, null) },
+      { id: "delete", label: t("delete"), icon: h(IconTrashOutlineRegular, null), danger: true }
+    ],
+    onSelect: (id) => {
+      if (id === "preflight" && onPreflightProject) onPreflightProject(row.project);
+      if (id === "edit" && onEditProject) onEditProject(row.project);
+      if (id === "delete" && onDeleteProject) onDeleteProject(row.project);
+    }
+  } : {
+    label: t("workspaceActions"),
+    items: [
+      { id: "convert", label: t("convertToProject"), icon: h(IconLayersOutlineRegular, { size: 16 }) },
+      { id: "rename", label: t("renameWorkspace"), icon: h(IconEditOutlineRegular, null) },
+      { id: "delete", label: t("deleteWorkspace"), icon: h(IconTrashOutlineRegular, null), danger: true }
+    ],
+    onSelect: (id) => {
+      if (id === "convert" && onConvertWorkspace) onConvertWorkspace(row);
+      if (id === "rename" && onRenameWorkspace) onRenameWorkspace(row.key, row.title);
+      if (id === "delete" && onDeleteWorkspace) onDeleteWorkspace(row.key);
+    }
+  };
+  const handleNew = () => {
+    if (onNew) {
+      onNew(row);
+      return;
+    }
+    if (!onStartSession) return;
+    if (kind === "project") {
+      onStartSession(row.startWorkspaceId, row.project.id);
+    } else {
+      const hasClaims = Array.isArray(row.claimedBy) && row.claimedBy.length > 0;
+      onStartSession(row.startWorkspaceId, hasClaims ? null : void 0);
+    }
+  };
   const buckets = partitionSessionBuckets(row.sessions, { pinnedIds });
   const renderSession = (summary) => {
     const tooltipHint = kind === "project" && workspaceTitleByPath && typeof summary.cwd === "string" ? workspaceTitleByPath.get(summary.cwd) : void 0;
@@ -4499,7 +4880,7 @@ function LoomGroup({
       current: summary.id === currentId,
       pinned: pinnedIds?.has(summary.id) === true,
       tooltipHint,
-      onClick: () => onOpen(summary.id),
+      onOpen,
       onRename,
       onFork,
       onArchive,
@@ -4561,11 +4942,11 @@ function LoomGroup({
         "span",
         { className: "loom-actions" },
         ...actions ?? [],
-        menu !== void 0 && h(RowMenu, {
-          label: menu.label,
-          items: menu.items,
+        effectiveMenu !== void 0 && h(RowMenu, {
+          label: effectiveMenu.label,
+          items: effectiveMenu.items,
           onOpenChange: setMenuOpen,
-          onSelect: menu.onSelect
+          onSelect: effectiveMenu.onSelect
         }),
         h("button", {
           type: "button",
@@ -4574,7 +4955,7 @@ function LoomGroup({
           "aria-label": `${t("newChat")} \u2014 ${row.title}`,
           onClick: (event) => {
             event.stopPropagation();
-            onNew(row);
+            handleNew();
           }
         }, h(IconPlusOutlineRegular, { size: 16 }))
       )
@@ -4623,7 +5004,7 @@ function LoomGroup({
       )
     )
   );
-}
+});
 function PreflightModal({ project, bridge, t, onClose, onEdit }) {
   const [plan, setPlan] = React.useState(void 0);
   const [busy, setBusy] = React.useState(true);
@@ -4685,7 +5066,7 @@ function SectionScrollerProbe({ useSectionScroller, onBind }) {
   }, [bind, onBind]);
   return null;
 }
-function createToolsCollapseAction(ctx) {
+function createToolsCollapseAction(ctx, actionsRef) {
   const fallbackTranslate = localTranslate(ctx);
   return function ToolsCollapseAction(props) {
     const { children, wide, t: seatT } = props ?? {};
@@ -4693,46 +5074,66 @@ function createToolsCollapseAction(ctx) {
     const [collapsed, setCollapsed] = React.useState(
       () => readStorage(STORAGE_KEYS.toolsCollapsed, "false") === "true"
     );
-    const [navCount, setNavCount] = React.useState(0);
+    const [hasNav, setHasNav] = React.useState(false);
     React.useEffect(() => {
       if (typeof document === "undefined") return void 0;
       const findScrollport = () => document.querySelector("[data-sidebar-scrollport]");
-      const findNav = (scrollport2) => {
-        if (!scrollport2) return null;
-        for (const child of scrollport2.children) {
+      const findNav = (scrollport) => {
+        if (!scrollport) return null;
+        for (const child of scrollport.children) {
           if (child.tagName === "NAV") return child;
         }
         return null;
       };
+      let observedScrollport = null;
+      let observedNav = null;
+      let scrollportObserver = null;
+      let navObserver = null;
+      let bodyObserver = null;
       const sync = () => {
-        const scrollport2 = findScrollport();
-        const nav = findNav(scrollport2);
-        const count = nav ? nav.children.length : 0;
-        setNavCount(count);
-        if (scrollport2) {
-          if (wide === true && collapsed && count > 0) {
-            scrollport2.setAttribute("data-loom-tools-collapsed", "true");
+        const scrollport = findScrollport();
+        const nav = findNav(scrollport);
+        const present = Boolean(nav && nav.children.length > 0);
+        setHasNav(present);
+        if (scrollport) {
+          if (wide === true && collapsed && present) {
+            scrollport.setAttribute("data-loom-tools-collapsed", "true");
           } else {
-            scrollport2.removeAttribute("data-loom-tools-collapsed");
+            scrollport.removeAttribute("data-loom-tools-collapsed");
+          }
+        }
+        if (typeof MutationObserver === "function") {
+          if (scrollport !== observedScrollport) {
+            if (scrollportObserver) scrollportObserver.disconnect();
+            observedScrollport = scrollport;
+            if (scrollport) {
+              if (bodyObserver) {
+                bodyObserver.disconnect();
+                bodyObserver = null;
+              }
+              scrollportObserver = new MutationObserver(sync);
+              scrollportObserver.observe(scrollport, { childList: true });
+            }
+          }
+          if (nav !== observedNav) {
+            if (navObserver) navObserver.disconnect();
+            observedNav = nav;
+            if (nav) {
+              navObserver = new MutationObserver(sync);
+              navObserver.observe(nav, { childList: true });
+            }
           }
         }
       };
       sync();
-      if (typeof MutationObserver !== "function") {
-        return () => {
-          const scrollport2 = findScrollport();
-          if (scrollport2) scrollport2.removeAttribute("data-loom-tools-collapsed");
-        };
-      }
-      const observer = new MutationObserver(sync);
-      const scrollport = findScrollport();
-      if (scrollport) {
-        observer.observe(scrollport, { childList: true, subtree: true });
-      } else if (document.body) {
-        observer.observe(document.body, { childList: true, subtree: true });
+      if (typeof MutationObserver === "function" && !observedScrollport && document.body) {
+        bodyObserver = new MutationObserver(sync);
+        bodyObserver.observe(document.body, { childList: true });
       }
       return () => {
-        observer.disconnect();
+        if (scrollportObserver) scrollportObserver.disconnect();
+        if (navObserver) navObserver.disconnect();
+        if (bodyObserver) bodyObserver.disconnect();
         const current = findScrollport();
         if (current) current.removeAttribute("data-loom-tools-collapsed");
       };
@@ -4745,30 +5146,43 @@ function createToolsCollapseAction(ctx) {
         return next;
       });
     };
-    const label = navCount > 0 ? interpolate(t(collapsed ? "expandToolsCount" : "collapseToolsCount"), { count: navCount }) : t(collapsed ? "expandTools" : "collapseTools");
-    const badgeText = navCount > 99 ? "99+" : String(navCount);
-    const button = h(
+    const label = t(collapsed ? "pluginTools" : "collapsePluginTools");
+    const toggleButton = h("button", {
+      type: "button",
+      className: "loom-tile-btn loom-tools-toggle",
+      "aria-expanded": !collapsed,
+      "aria-label": label,
+      onClick: toggle
+    }, h(IconAppsAddOutlineRegular, { size: 15 }));
+    const primaryNode = actionsRef !== void 0 ? h(
       "button",
       {
         type: "button",
-        className: collapsed ? "loom-tools-toggle loom-tools-toggle-collapsed" : "loom-tools-toggle",
-        "aria-expanded": !collapsed,
-        "aria-label": label,
-        onClick: toggle
+        className: "loom-new-chat-cta",
+        "aria-label": t("newChat"),
+        onClick: () => {
+          if (typeof actionsRef.startContextualNewSession === "function") {
+            void actionsRef.startContextualNewSession();
+          } else if (typeof actionsRef.startChat === "function") {
+            actionsRef.selectChatsTab?.();
+            void actionsRef.startChat();
+          } else {
+            ctx.get("uiWorkspace")?.startSession?.();
+          }
+        }
       },
-      h(IconCordisPluginOutlineRegular, { size: 15 }),
       h(
         "span",
-        { className: "loom-tools-chevron", "aria-hidden": "true" },
-        h(IconChevronUpOutlineRegular, { size: 11 })
+        { className: "loom-new-chat-cta-icon", "aria-hidden": "true" },
+        h(IconNewChatOutlineRegular, { size: 14 })
       ),
-      collapsed && h("span", { className: "loom-tools-badge", "aria-hidden": "true" }, badgeText)
-    );
+      h("span", { className: "loom-new-chat-cta-label" }, t("newChat"))
+    ) : children;
     return h(
       React.Fragment,
       null,
-      children,
-      navCount > 0 && (Tooltip ? h(Tooltip, { label, delayMs: 350, side: "bottom" }, button) : button)
+      primaryNode,
+      hasNav && (Tooltip ? h(Tooltip, { label, delayMs: 300, side: "bottom" }, toggleButton) : toggleButton)
     );
   };
 }
@@ -4783,6 +5197,8 @@ function LoomSidebar({
   manifestReady = true,
   bindScrollerRef,
   jumpRequest,
+  actionsRef,
+  loomStore,
   hiddenWorkspaceIds,
   onOpenSession,
   onStartSession,
@@ -4829,12 +5245,23 @@ function LoomSidebar({
   );
   const [recentExpanded, setRecentExpanded] = React.useState(false);
   const [recentFilter, setRecentFilter] = React.useState("all");
+  const [recentPinnedOnly, setRecentPinnedOnly] = React.useState(false);
+  const [manageOpen, setManageOpen] = React.useState(false);
   const [hoveredRecentProject, setHoveredRecentProject] = React.useState(null);
   const [highlightedProjectKey, setHighlightedProjectKey] = React.useState(null);
   const setActiveTab = React.useCallback((tab) => {
     setActiveTabState(tab);
+    setManageOpen(false);
     writeStorage(STORAGE_KEYS.activeTab, tab);
   }, []);
+  React.useEffect(() => {
+    if (!actionsRef) return void 0;
+    const selectChatsTab = () => setActiveTab("chats");
+    actionsRef.selectChatsTab = selectChatsTab;
+    return () => {
+      if (actionsRef.selectChatsTab === selectChatsTab) actionsRef.selectChatsTab = null;
+    };
+  }, [actionsRef, setActiveTab]);
   React.useEffect(() => {
     if (!jumpRequest?.key) return void 0;
     const key = jumpRequest.key;
@@ -4856,6 +5283,36 @@ function LoomSidebar({
     () => deriveSections({ projects, snapshot, sessionState, sessionBindings, panelActive, hiddenWorkspaceIds }),
     [projects, snapshot, sessionState, sessionBindings, panelActive, hiddenWorkspaceIds]
   );
+  React.useEffect(() => {
+    loomStore?.setState({ activeTab, currentSessionId: derived.current });
+  }, [loomStore, activeTab, derived.current]);
+  React.useEffect(() => {
+    if (!actionsRef) return void 0;
+    const startContextualNewSession = () => {
+      const target = resolveContextualNewTarget({
+        activeTab,
+        derived,
+        sessionBindings,
+        sandboxWorkspaceIds: hiddenWorkspaceIds
+      });
+      if (target.kind === "project") {
+        onStartSession(target.workspaceId, target.projectId);
+        return;
+      }
+      if (target.kind === "workspace") {
+        onStartSession(target.workspaceId, target.explicitStandalone ? null : void 0);
+        return;
+      }
+      setActiveTab("chats");
+      onNewChat?.();
+    };
+    actionsRef.startContextualNewSession = startContextualNewSession;
+    return () => {
+      if (actionsRef.startContextualNewSession === startContextualNewSession) {
+        actionsRef.startContextualNewSession = null;
+      }
+    };
+  }, [actionsRef, activeTab, derived, sessionBindings, hiddenWorkspaceIds, onStartSession, onNewChat, setActiveTab]);
   const pinnedIds = React.useMemo(
     () => new Set(snapshot && snapshot.pinnedSessionIds || []),
     [snapshot]
@@ -4897,15 +5354,23 @@ function LoomSidebar({
   const recentSessions = allRecentSessions.filter((summary) => needle === "" || String(summary.displayTitle ?? "").toLowerCase().includes(needle) || String(summary.projectTitle ?? "").toLowerCase().includes(needle) || String(summary.workspaceTitle ?? "").toLowerCase().includes(needle));
   const chatSessions = derived.chatSessions.filter(keep);
   const searched = needle !== "";
-  const togglePersisted = (setter, storageKey) => (key) => setter((current) => {
+  const toggleCollapse = React.useCallback((key) => setCollapsed((current) => {
     const next = new Set(current);
     if (next.has(key)) next.delete(key);
     else next.add(key);
-    writeSetStorage(storageKey, next);
+    writeSetStorage(STORAGE_KEYS.collapsedGroups, next);
     return next;
-  });
-  const toggleCollapse = togglePersisted(setCollapsed, STORAGE_KEYS.collapsedGroups);
-  const toggleExpand = togglePersisted(setExpanded, STORAGE_KEYS.expandedGroups);
+  }), []);
+  const toggleExpand = React.useCallback((key) => setExpanded((current) => {
+    const next = new Set(current);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    writeSetStorage(STORAGE_KEYS.expandedGroups, next);
+    return next;
+  }), []);
+  const handleSilkFilter = React.useCallback((target) => {
+    setRecentFilter((prev) => prev === target ? "all" : target);
+  }, []);
   const recentProjectPills = React.useMemo(() => {
     const seen = /* @__PURE__ */ new Map();
     let hasStandalone = false;
@@ -4930,24 +5395,44 @@ function LoomSidebar({
     return recentProjectPills.projects.some((p) => p.id === recentFilter) ? recentFilter : "all";
   }, [recentFilter, recentProjectPills]);
   const filteredRecentSessions = React.useMemo(() => {
-    if (effectiveRecentFilter === "all") return recentSessions;
-    if (effectiveRecentFilter === "__other__") return recentSessions.filter((s) => !s.projectId);
-    return recentSessions.filter((s) => s.projectId === effectiveRecentFilter);
-  }, [recentSessions, effectiveRecentFilter]);
+    let list = recentSessions;
+    if (effectiveRecentFilter === "__other__") list = list.filter((s) => !s.projectId);
+    else if (effectiveRecentFilter !== "all") list = list.filter((s) => s.projectId === effectiveRecentFilter);
+    if (recentPinnedOnly) list = list.filter((s) => s.pinned === true);
+    return list;
+  }, [recentSessions, effectiveRecentFilter, recentPinnedOnly]);
   const activeFilterProjectRow = React.useMemo(() => {
     if (effectiveRecentFilter === "all" || effectiveRecentFilter === "__other__") return null;
     return derived.projectRows.find((row) => row.project.id === effectiveRecentFilter) ?? null;
   }, [derived.projectRows, effectiveRecentFilter]);
+  const collapsibleGroupKeys = React.useMemo(
+    () => projectTabView.mainItems.filter((item) => item.row.sessions.length > 0).map((item) => item.row.key),
+    [projectTabView.mainItems]
+  );
+  const anyGroupExpanded = collapsibleGroupKeys.some((key) => !collapsed.has(key));
+  const toggleCollapseAll = React.useCallback(() => {
+    setCollapsed((current) => {
+      const hasOpen = collapsibleGroupKeys.some((key) => !current.has(key));
+      const next = new Set(current);
+      for (const key of collapsibleGroupKeys) {
+        if (hasOpen) next.add(key);
+        else next.delete(key);
+      }
+      writeSetStorage(STORAGE_KEYS.collapsedGroups, next);
+      return next;
+    });
+  }, [collapsibleGroupKeys]);
+  const hasRecentFilters = effectiveRecentFilter !== "all" || recentPinnedOnly || searched;
   const tabs = [
-    { id: "recent", label: t("sectionRecent"), icon: IconListPenOutlineRegular, count: filteredRecentSessions.length },
+    { id: "recent", label: t("sectionRecent"), count: filteredRecentSessions.length },
     {
       id: "projects",
       label: t("sectionProjects"),
-      icon: IconLayersOutlineRegular,
       count: searched ? projectTabView.totalMatchCount : projectTabView.visibleCount
     },
-    { id: "chats", label: t("sectionChats"), icon: IconNewChatOutlineRegular, count: chatSessions.length }
+    { id: "chats", label: t("sectionChats"), count: chatSessions.length }
   ];
+  const activeTabIndex = Math.max(0, tabs.findIndex((item) => item.id === activeTab));
   const activeTabMeta = tabs.find((item) => item.id === activeTab) ?? tabs[0];
   const otherMatches = searched ? tabs.filter((item) => item.id !== activeTab && item.count > 0) : [];
   const renderProjectRow = (row) => h(LoomGroup, {
@@ -4961,7 +5446,10 @@ function LoomSidebar({
     onToggleCollapse: toggleCollapse,
     onToggleExpand: toggleExpand,
     onOpen: onOpenSession,
-    onNew: (target) => onStartSession(target.startWorkspaceId, target.project.id),
+    onStartSession,
+    onPreflightProject,
+    onEditProject,
+    onDeleteProject,
     onRename: onRenameSession,
     onFork: onForkSession,
     onArchive: onArchiveSession,
@@ -4972,20 +5460,7 @@ function LoomSidebar({
     searched,
     workspaceTitleByPath,
     currentId: derived.highlighted,
-    t,
-    menu: {
-      label: t("projectActions"),
-      items: [
-        { id: "preflight", label: t("preflight"), icon: h(IconListPenOutlineRegular, null) },
-        { id: "edit", label: t("edit"), icon: h(IconEditOutlineRegular, null) },
-        { id: "delete", label: t("delete"), icon: h(IconTrashOutlineRegular, null), danger: true }
-      ],
-      onSelect: (id) => {
-        if (id === "preflight") onPreflightProject(row.project);
-        if (id === "edit") onEditProject(row.project);
-        if (id === "delete") onDeleteProject(row.project);
-      }
-    }
+    t
   });
   const renderWorkspaceRow = (row, standaloneTag = false) => h(LoomGroup, {
     key: row.key,
@@ -4997,12 +5472,10 @@ function LoomSidebar({
     onToggleCollapse: toggleCollapse,
     onToggleExpand: toggleExpand,
     onOpen: onOpenSession,
-    // Only write explicit projectId: null when starting a standalone session in
-    // a folder already claimed by a project; unclaimed folders stay unbound.
-    onNew: (target) => {
-      const hasClaims = Array.isArray(target.claimedBy) && target.claimedBy.length > 0;
-      onStartSession(target.startWorkspaceId, hasClaims ? null : void 0);
-    },
+    onStartSession,
+    onConvertWorkspace,
+    onRenameWorkspace,
+    onDeleteWorkspace,
     onRename: onRenameSession,
     onFork: onForkSession,
     onArchive: onArchiveSession,
@@ -5012,92 +5485,75 @@ function LoomSidebar({
     pinnedIds,
     searched,
     workspaceTitleByPath,
-    menu: {
-      label: t("workspaceActions"),
-      items: [
-        { id: "convert", label: t("convertToProject"), icon: h(IconLayersOutlineRegular, { size: 16 }) },
-        { id: "rename", label: t("renameWorkspace"), icon: h(IconEditOutlineRegular, null) },
-        { id: "delete", label: t("deleteWorkspace"), icon: h(IconTrashOutlineRegular, null), danger: true }
-      ],
-      onSelect: (id) => {
-        if (id === "convert" && onConvertWorkspace) onConvertWorkspace(row);
-        if (id === "rename") onRenameWorkspace(row.key, row.title);
-        if (id === "delete") onDeleteWorkspace(row.key);
-      }
-    },
     currentId: derived.highlighted,
     t
   });
-  const tabBarAction = () => {
-    if (activeTab === "recent") {
-      if (!activeFilterProjectRow) return null;
-      const label = interpolate(t("newProjectSession"), { title: activeFilterProjectRow.title });
-      return h("button", {
-        type: "button",
-        className: "loom-icon-btn",
-        title: label,
-        "aria-label": label,
-        onClick: () => onStartSession(activeFilterProjectRow.startWorkspaceId, activeFilterProjectRow.project.id)
-      }, h(IconPlusOutlineRegular, { size: 15 }));
+  const manageLabel = activeTab === "projects" ? t("manageProjects") : activeTab === "chats" ? t("manageChats") : t("manageRecent");
+  const manageItems = activeTab === "projects" ? [
+    { type: "label", id: "grp-projects", text: t("manageGroupProjects") },
+    { id: "newProject", label: t("newProject"), icon: h(IconPlusOutlineRegular, { size: 16 }) },
+    { id: "organize", label: t("organizeExisting"), icon: h(IconLayersOutlineRegular, { size: 16 }) },
+    { id: "manageFolders", label: t("manageFolders"), icon: h(IconFolderCloseRegular, { size: 16 }) },
+    { type: "separator", id: "sep-projects-view" },
+    { type: "label", id: "grp-view", text: t("manageGroupView") },
+    {
+      id: "toggleCollapseAll",
+      label: t(anyGroupExpanded ? "collapseAllGroups" : "expandAllGroups"),
+      icon: h(anyGroupExpanded ? IconChevronUpOutlineRegular : IconChevronDownOutlineRegular, { size: 16 }),
+      disabled: collapsibleGroupKeys.length === 0
     }
-    if (activeTab === "projects") {
-      return h(
-        "span",
-        { className: "loom-tab-bar-actions" },
-        h("button", {
-          type: "button",
-          className: "loom-icon-btn",
-          title: t("newProject"),
-          "aria-label": t("newProject"),
-          onClick: onNewProject
-        }, h(IconPlusOutlineRegular, { size: 15 })),
-        h(RowMenu, {
-          label: t("projectTabActions"),
-          items: [
-            { id: "organize", label: t("organizeExisting"), icon: h(IconLayersOutlineRegular, { size: 16 }) },
-            { id: "manage", label: t("manageFolders"), icon: h(IconFolderCloseRegular, { size: 16 }) }
-          ],
-          onSelect: (id) => {
-            if (id === "organize" && onOpenOrganize) onOpenOrganize();
-            if (id === "manage" && onOpenManageFolders) onOpenManageFolders();
-          }
-        })
-      );
+  ] : activeTab === "chats" ? [
+    { type: "label", id: "grp-chats", text: t("manageGroupChats") },
+    { id: "newChat", label: t("newChat"), icon: h(IconPlusOutlineRegular, { size: 16 }) },
+    { id: "changeStorage", label: t("changeChatStorage"), icon: h(IconFolderCloseRegular, { size: 16 }) },
+    { id: "manageTemp", label: t("manageTempFiles"), icon: h(IconTrashOutlineRegular, { size: 16 }) },
+    { type: "separator", id: "sep-chats-mode" },
+    { type: "label", id: "grp-mode", text: t("manageGroupMode") },
+    {
+      id: "toggleMode",
+      label: t(chatMode === "fixed" ? "switchToScratchMode" : "switchToFixedMode"),
+      icon: h(IconSlidersTwoOutlineRegular, { size: 16 })
+    },
+    ...chatMode === "fixed" ? [
+      { id: "set", label: t("setChatsFolder"), icon: h(IconEditOutlineRegular, null) },
+      ...chatsCwd === void 0 ? [] : [{ id: "clear", label: t("clearChatsFolder"), icon: h(IconTrashOutlineRegular, null), danger: true }]
+    ] : []
+  ] : [
+    { type: "label", id: "grp-recent", text: t("manageGroupRecent") },
+    ...activeFilterProjectRow ? [{
+      id: "newProjectSession",
+      label: interpolate(t("newProjectSession"), { title: activeFilterProjectRow.title }),
+      icon: h(IconPlusOutlineRegular, { size: 16 })
+    }] : [],
+    { id: "togglePinnedOnly", label: t("onlyPinnedSessions"), icon: h(IconChevronUpOutlineRegular, { size: 16 }) },
+    { id: "resetFilters", label: t("resetFilters"), icon: h(IconCloseOutlineRegular, { size: 14 }), disabled: !hasRecentFilters },
+    { type: "separator", id: "sep-recent-quick" },
+    { type: "label", id: "grp-quick", text: t("manageGroupQuick") },
+    { id: "newProject", label: t("newProject"), icon: h(IconPlusOutlineRegular, { size: 16 }) },
+    { id: "manageFolders", label: t("manageFolders"), icon: h(IconFolderCloseRegular, { size: 16 }) },
+    { id: "manageTemp", label: t("manageTempFiles"), icon: h(IconTrashOutlineRegular, { size: 16 }) }
+  ];
+  const handleManageSelect = (id) => {
+    setManageOpen(false);
+    if (id === "newProject" && onNewProject) onNewProject();
+    if (id === "organize" && onOpenOrganize) onOpenOrganize();
+    if (id === "manageFolders" && onOpenManageFolders) onOpenManageFolders();
+    if (id === "toggleCollapseAll") toggleCollapseAll();
+    if (id === "newChat" && onNewChat) onNewChat();
+    if (id === "changeStorage" && onChangeChatStorage) onChangeChatStorage();
+    if (id === "manageTemp" && onManageTempFiles) onManageTempFiles();
+    if (id === "toggleMode" && onToggleChatMode) onToggleChatMode();
+    if (id === "set" && onSetChatsCwd) onSetChatsCwd("pick");
+    if (id === "clear" && onSetChatsCwd) onSetChatsCwd("clear");
+    if (id === "newProjectSession" && activeFilterProjectRow && onStartSession) {
+      onStartSession(activeFilterProjectRow.startWorkspaceId, activeFilterProjectRow.project.id);
     }
-    return h(
-      "span",
-      { className: "loom-tab-bar-actions" },
-      h("button", {
-        type: "button",
-        className: "loom-icon-btn",
-        title: chatMode === "fixed" && chatsCwd !== void 0 ? `${t("newChat")} \u2014 ${chatsCwd}` : t("newChat"),
-        "aria-label": t("newChat"),
-        onClick: () => onNewChat()
-      }, h(IconPlusOutlineRegular, { size: 15 })),
-      h(RowMenu, {
-        label: t("chatsFolder"),
-        items: [
-          { id: "changeStorage", label: t("changeChatStorage"), icon: h(IconFolderCloseRegular, { size: 16 }) },
-          { id: "manageTemp", label: t("manageTempFiles"), icon: h(IconTrashOutlineRegular, { size: 16 }) },
-          {
-            id: "toggleMode",
-            label: t(chatMode === "fixed" ? "switchToScratchMode" : "switchToFixedMode"),
-            icon: h(IconSlidersTwoOutlineRegular, { size: 16 })
-          },
-          ...chatMode === "fixed" ? [
-            { id: "set", label: t("setChatsFolder"), icon: h(IconEditOutlineRegular, null) },
-            ...chatsCwd === void 0 ? [] : [{ id: "clear", label: t("clearChatsFolder"), icon: h(IconTrashOutlineRegular, null), danger: true }]
-          ] : []
-        ],
-        onSelect: (id) => {
-          if (id === "changeStorage" && onChangeChatStorage) onChangeChatStorage();
-          if (id === "manageTemp" && onManageTempFiles) onManageTempFiles();
-          if (id === "toggleMode" && onToggleChatMode) onToggleChatMode();
-          if (id === "set") onSetChatsCwd("pick");
-          if (id === "clear") onSetChatsCwd("clear");
-        }
-      })
-    );
+    if (id === "togglePinnedOnly") setRecentPinnedOnly((prev) => !prev);
+    if (id === "resetFilters") {
+      setRecentFilter("all");
+      setRecentPinnedOnly(false);
+      setQuery("");
+    }
   };
   const renderActiveContent = () => {
     if (searched && activeTabMeta.count === 0) {
@@ -5163,6 +5619,7 @@ function LoomSidebar({
             onClick: () => setRecentFilter((prev) => prev === "__other__" ? "all" : "__other__")
           }, t("filterOther"))
         ),
+        recentPinnedOnly && h("div", { className: "loom-pinned-banner" }, t("pinnedOnlyActive")),
         ...weftGroups.map((group) => h(
           React.Fragment,
           { key: group.key },
@@ -5186,10 +5643,10 @@ function LoomSidebar({
               originLabel,
               linked: isLinked,
               softDim: isSoftDim,
-              onSilkClick: () => setRecentFilter((prev) => prev === filterTarget ? "all" : filterTarget),
-              onMouseEnter: () => setHoveredRecentProject(summary.projectId || null),
-              onMouseLeave: () => setHoveredRecentProject(null),
-              onClick: () => onOpenSession(summary.id),
+              silkFilterTarget: filterTarget,
+              onSilkFilter: handleSilkFilter,
+              onHoverProject: setHoveredRecentProject,
+              onOpen: onOpenSession,
               onRename: onRenameSession,
               onFork: onForkSession,
               onArchive: onArchiveSession,
@@ -5296,7 +5753,7 @@ function LoomSidebar({
           summary,
           current: summary.id === derived.highlighted,
           pinned: pinnedIds.has(summary.id),
-          onClick: () => onOpenSession(summary.id),
+          onOpen: onOpenSession,
           onRename: onRenameSession,
           onFork: onForkSession,
           onArchive: onArchiveSession,
@@ -5309,6 +5766,28 @@ function LoomSidebar({
       ))
     );
   };
+  const advSearchButton = onAdvancedSearch && h("button", {
+    type: "button",
+    className: "loom-tile-btn loom-adv-btn",
+    disabled: !manifestReady,
+    "aria-label": searchEntryLabel,
+    onClick: () => onAdvancedSearch(query, derived.projectRows.filter((row) => row.sessions.some((session) => session.id === derived.current)).map((row) => row.project.id))
+  }, h(IconSlidersTwoOutlineRegular ?? IconSearchOutlineRegular, { size: 15 }));
+  const manageButton = h("button", {
+    type: "button",
+    className: "loom-tile-btn loom-manage-btn",
+    "aria-expanded": manageOpen,
+    "aria-haspopup": "menu",
+    "aria-label": manageLabel,
+    onClick: (event) => {
+      event.stopPropagation();
+      setManageOpen((prev) => !prev);
+    }
+  }, h(
+    "span",
+    { className: "loom-gear-icon", "aria-hidden": "true" },
+    h(IconSettingsOutlineRegular, { size: 15 })
+  ));
   return h(
     "div",
     { className: "loom-sidebar" },
@@ -5317,42 +5796,45 @@ function LoomSidebar({
       { className: "loom-sidebar-top" },
       h(
         "div",
-        { className: "loom-search" },
-        h("span", { className: "loom-search-icon" }, h(IconSearchOutlineRegular, { size: 14 })),
-        h("input", {
-          type: "search",
-          className: "loom-search-input",
-          value: query,
-          placeholder: t("searchPlaceholder"),
-          "aria-label": t("searchPlaceholder"),
-          onChange: (event) => setQuery(event.target.value),
-          onKeyDown: (event) => {
-            if (event.key === "Escape") setQuery("");
-          }
-        }),
-        query.length > 0 && h("button", {
-          type: "button",
-          className: "loom-search-clear",
-          "aria-label": t("clearSearch"),
-          onClick: () => setQuery("")
-        }, h(IconCloseOutlineRegular, { size: 12 })),
-        onAdvancedSearch && h("button", {
-          type: "button",
-          className: "loom-search-entry",
-          disabled: !manifestReady,
-          title: searchEntryLabel,
-          "aria-label": searchEntryLabel,
-          onClick: () => onAdvancedSearch(query, derived.projectRows.filter((row) => row.sessions.some((session) => session.id === derived.current)).map((row) => row.project.id))
-        }, h(IconSlidersTwoOutlineRegular ?? IconSearchOutlineRegular, { size: 14 }))
+        { className: onAdvancedSearch ? "loom-search-row" : "loom-search-row loom-search-row-solo" },
+        h(
+          "div",
+          { className: "loom-search" },
+          h("span", { className: "loom-search-icon" }, h(IconSearchOutlineRegular, { size: 14 })),
+          h("input", {
+            type: "search",
+            className: "loom-search-input",
+            value: query,
+            placeholder: t("searchPlaceholder"),
+            "aria-label": t("searchPlaceholder"),
+            onChange: (event) => setQuery(event.target.value),
+            onKeyDown: (event) => {
+              if (event.key === "Escape") setQuery("");
+            }
+          }),
+          query.length > 0 && h("button", {
+            type: "button",
+            className: "loom-search-clear",
+            "aria-label": t("clearSearch"),
+            onClick: () => setQuery("")
+          }, h(IconCloseOutlineRegular, { size: 12 }))
+        ),
+        advSearchButton && (Tooltip ? h(Tooltip, { label: searchEntryLabel, delayMs: 300, side: "bottom" }, advSearchButton) : advSearchButton)
       ),
       h(
         "div",
-        { className: "loom-tabs", role: "tablist" },
-        tabs.map((tab) => {
-          const active = tab.id === activeTab;
-          return h(
-            "button",
-            {
+        { className: "loom-tabs-row" },
+        h(
+          "div",
+          {
+            className: "loom-tabs",
+            role: "tablist",
+            style: { "--loom-tab-idx": activeTabIndex }
+          },
+          h("span", { className: "loom-tab-thumb", "aria-hidden": "true" }),
+          tabs.map((tab) => {
+            const active = tab.id === activeTab;
+            return h("button", {
               key: tab.id,
               type: "button",
               role: "tab",
@@ -5360,25 +5842,21 @@ function LoomSidebar({
               className: active ? "loom-tab loom-tab-active" : "loom-tab",
               title: `${tab.label} (${tab.count})`,
               onClick: () => setActiveTab(tab.id)
-            },
-            h(
-              "span",
-              { className: "loom-tab-glyph", "aria-hidden": "true" },
-              h(tab.icon, { size: 13 })
-            ),
-            h("span", { className: "loom-tab-label" }, tab.label)
-          );
-        })
-      ),
-      h(
-        "div",
-        { className: "loom-tab-bar" },
-        h(
-          "span",
-          { className: "loom-tab-bar-label" },
-          `${activeTabMeta.label} \xB7 ${activeTabMeta.count}`
+            }, tab.label);
+          })
         ),
-        tabBarAction()
+        h(Menu, {
+          open: manageOpen,
+          onClose: () => setManageOpen(false),
+          items: manageItems,
+          selectedIds: activeTab === "recent" && recentPinnedOnly ? ["togglePinnedOnly"] : void 0,
+          onSelect: handleManageSelect,
+          align: "end",
+          side: "bottom",
+          portal: true,
+          closeOnPointerLeave: false,
+          anchor: Tooltip && !manageOpen ? h(Tooltip, { label: manageLabel, delayMs: 300, side: "bottom" }, manageButton) : manageButton
+        })
       )
     ),
     h("div", {
@@ -5628,8 +6106,14 @@ function ManageFoldersModal({
                 "span",
                 { className: "loom-manage-tags" },
                 isMissing && h("span", { className: "loom-manage-tag loom-manage-tag-warn" }, t("folderStatusMissing")),
-                isUnclaimed && h("span", { className: "loom-manage-tag" }, t("folderStatusUnclaimed")),
-                isZero && h("span", { className: "loom-manage-tag" }, t("folderStatusZeroSessions"))
+                (isUnclaimed || isZero) && h(
+                  "span",
+                  { className: "loom-manage-meta-inline" },
+                  [
+                    isUnclaimed ? t("folderStatusUnclaimed") : null,
+                    isZero ? t("folderStatusZeroSessions") : null
+                  ].filter(Boolean).join(" \xB7 ")
+                )
               )
             ),
             h(
@@ -6097,7 +6581,7 @@ function GraduateChatModal({
           h(
             "select",
             {
-              className: "loom-input",
+              className: "loom-select",
               value: targetProjectId,
               "aria-label": t("graduateTargetProject"),
               onChange: (event) => setTargetProjectId(event.target.value)
@@ -6120,7 +6604,7 @@ function GraduateChatModal({
           { className: "loom-field" },
           h("span", { className: "loom-field-label" }, t("graduateTargetFolder")),
           h("select", {
-            className: "loom-input",
+            className: "loom-select",
             value: targetWorkspaceId,
             "aria-label": t("graduateTargetFolder"),
             onChange: (event) => setTargetWorkspaceId(event.target.value)
@@ -6211,29 +6695,21 @@ function GraduateChatModal({
         h("div", { className: "loom-field-label" }, t("graduateConflictStrategy")),
         h(
           "div",
-          { className: "loom-mode-options", role: "radiogroup" },
-          h(
-            "label",
-            { className: "loom-mode-option" },
-            h("input", {
-              type: "radio",
-              name: "loom-grad-conflict",
-              checked: conflictStrategy === "rename",
-              onChange: () => setConflictStrategy("rename")
-            }),
-            t("graduateConflictRename")
-          ),
-          h(
-            "label",
-            { className: "loom-mode-option" },
-            h("input", {
-              type: "radio",
-              name: "loom-grad-conflict",
-              checked: conflictStrategy === "skip",
-              onChange: () => setConflictStrategy("skip")
-            }),
-            t("graduateConflictSkip")
-          )
+          { className: "loom-seg-group", role: "radiogroup", "aria-label": t("graduateConflictStrategy") },
+          h("button", {
+            type: "button",
+            role: "radio",
+            "aria-checked": conflictStrategy === "rename",
+            className: conflictStrategy === "rename" ? "loom-seg-btn loom-seg-btn-active" : "loom-seg-btn",
+            onClick: () => setConflictStrategy("rename")
+          }, t("graduateConflictRename")),
+          h("button", {
+            type: "button",
+            role: "radio",
+            "aria-checked": conflictStrategy === "skip",
+            className: conflictStrategy === "skip" ? "loom-seg-btn loom-seg-btn-active" : "loom-seg-btn",
+            onClick: () => setConflictStrategy("skip")
+          }, t("graduateConflictSkip"))
         )
       ),
       hasFiles && h(
@@ -6242,29 +6718,21 @@ function GraduateChatModal({
         h("div", { className: "loom-field-label" }, t("graduateFileAction")),
         h(
           "div",
-          { className: "loom-mode-options", role: "radiogroup" },
-          h(
-            "label",
-            { className: "loom-mode-option" },
-            h("input", {
-              type: "radio",
-              name: "loom-grad-action",
-              checked: fileAction === "move",
-              onChange: () => setFileAction("move")
-            }),
-            t("graduateActionMove")
-          ),
-          h(
-            "label",
-            { className: "loom-mode-option" },
-            h("input", {
-              type: "radio",
-              name: "loom-grad-action",
-              checked: fileAction === "copy",
-              onChange: () => setFileAction("copy")
-            }),
-            t("graduateActionCopy")
-          )
+          { className: "loom-seg-group", role: "radiogroup", "aria-label": t("graduateFileAction") },
+          h("button", {
+            type: "button",
+            role: "radio",
+            "aria-checked": fileAction === "move",
+            className: fileAction === "move" ? "loom-seg-btn loom-seg-btn-active" : "loom-seg-btn",
+            onClick: () => setFileAction("move")
+          }, t("graduateActionMove")),
+          h("button", {
+            type: "button",
+            role: "radio",
+            "aria-checked": fileAction === "copy",
+            className: fileAction === "copy" ? "loom-seg-btn loom-seg-btn-active" : "loom-seg-btn",
+            onClick: () => setFileAction("copy")
+          }, t("graduateActionCopy"))
         )
       ),
       error.length > 0 && h("div", { className: "loom-warn", role: "alert" }, error)
@@ -6383,7 +6851,7 @@ function ManageTempFilesModal({ open = true, bridge, sessionState, t, onChangeSt
                 "div",
                 { className: "loom-manage-title-wrap" },
                 h("span", { className: "loom-manage-title" }, title),
-                h("span", { className: "loom-manage-tag" }, statusLabel(entry))
+                h("span", { className: "loom-manage-meta-inline" }, `\xB7 ${statusLabel(entry)}`)
               ),
               h(Button, {
                 variant: "outline",
@@ -6641,7 +7109,7 @@ function MigrateModal({ sessionId, sessionTitle, snapshot, projects = [], bridge
         { className: "loom-field" },
         h("span", { className: "loom-field-label" }, t("migrateTarget")),
         h("select", {
-          className: "loom-input",
+          className: "loom-select",
           value: targetId ?? "",
           "aria-label": t("migrateTarget"),
           onChange: (event) => setTargetId(event.target.value)
@@ -6673,10 +7141,14 @@ function MigrateModal({ sessionId, sessionTitle, snapshot, projects = [], bridge
     )
   );
 }
-function LoomSidebarHost({ bridge, ctx, search }) {
+function LoomSidebarHost({ bridge, ctx, search, actionsRef, loomStore }) {
   function LoomSidebarSeated({ useWorkspaces, useSessions, usePanelInfo, useSectionScroller, bridge: bridge2, ctx: ctx2, t }) {
     const snapshot = useWorkspaces((state) => state);
+    const snapshotRef = React.useRef(snapshot);
+    snapshotRef.current = snapshot;
     const sessionState = useSessions((state) => state);
+    const sessionStateRef = React.useRef(sessionState);
+    sessionStateRef.current = sessionState;
     const sessionsPending = sessionState?.phase === "pending";
     const [sessionsSlow, setSessionsSlow] = React.useState(false);
     const refreshSessions = React.useCallback(async () => {
@@ -6742,6 +7214,10 @@ function LoomSidebarHost({ bridge, ctx, search }) {
     const [migrated, setMigrated] = React.useState(null);
     const [picking, setPicking] = React.useState(null);
     const folderResolve = React.useRef(void 0);
+    const pendingBindRef = React.useRef(null);
+    const pendingSandboxRef = React.useRef(null);
+    const healedWsIdsRef = React.useRef(/* @__PURE__ */ new Set());
+    const sandboxWorkspaceIdsRef = React.useRef(/* @__PURE__ */ new Set());
     const refreshBindings = React.useCallback(async () => {
       try {
         const value = await bridge2.getBindings();
@@ -6947,6 +7423,7 @@ function LoomSidebarHost({ bridge, ctx, search }) {
       () => (snapshot?.items ?? []).filter((item) => !sandboxWorkspaceIds.has(item?.workspaceId)),
       [snapshot, sandboxWorkspaceIds]
     );
+    sandboxWorkspaceIdsRef.current = sandboxWorkspaceIds;
     const visibleSnapshot = React.useMemo(
       () => snapshot ? { ...snapshot, items: visibleWorkspaces } : snapshot,
       [snapshot, visibleWorkspaces]
@@ -6971,63 +7448,134 @@ function LoomSidebarHost({ bridge, ctx, search }) {
       folderResolve.current = void 0;
       setPicking(null);
     }, []);
+    const ensureChatWorkspace = React.useCallback(async ({ forHeroPick = false } = {}) => {
+      if (chatMode === "scratch" && typeof bridge2.createChatSandbox === "function") {
+        const info = sandboxInfoRef.current.loaded ? sandboxInfoRef.current : await refreshSandboxes();
+        const currentSnapshot = snapshotRef.current;
+        const currentSessionState = sessionStateRef.current;
+        const reusableId = findReusableBlankSandbox(currentSessionState, currentSnapshot, info);
+        if (reusableId !== void 0) {
+          const allWorkspaces = currentSnapshot?.items ?? [];
+          let backingWsId2 = allWorkspaces.find(
+            (ws) => Array.isArray(ws?.sessionIds) && ws.sessionIds.includes(reusableId)
+          )?.workspaceId;
+          if (!backingWsId2) {
+            backingWsId2 = (info?.sandboxes ?? []).find(
+              (entry) => entry?.status !== "graduated" && entry?.sessionId === reusableId
+            )?.workspaceId;
+          }
+          if (!backingWsId2) {
+            const reusableCwd = currentSessionState?.byId?.[reusableId]?.cwd;
+            if (typeof reusableCwd === "string" && reusableCwd.length > 0) {
+              backingWsId2 = allWorkspaces.find(
+                (ws) => typeof ws?.path === "string" && comparablePath(ws.path) === comparablePath(reusableCwd)
+              )?.workspaceId;
+            }
+          }
+          if (backingWsId2) {
+            await ensureChatBackingTitle({
+              ctx: ctx2,
+              targetWorkspaceId: backingWsId2,
+              workspaces: allWorkspaces,
+              sandboxWorkspaceIds: sandboxWorkspaceIdsRef.current,
+              chatTitle: t("sectionChats"),
+              fallbackTitle: t("heroPureChat")
+            });
+          }
+          return forHeroPick ? backingWsId2 : { sessionId: reusableId, workspaceId: backingWsId2 };
+        }
+        const alloc = await bridge2.createChatSandbox({});
+        const registerLocalSandbox = (entry) => {
+          const prev = sandboxInfoRef.current;
+          const prevIds = Array.isArray(prev.workspaceIds) ? prev.workspaceIds : [];
+          const nextIds = entry.workspaceId && !prevIds.includes(entry.workspaceId) ? [...prevIds, entry.workspaceId] : prevIds;
+          const prevList = Array.isArray(prev.sandboxes) ? prev.sandboxes : [];
+          const nextList = entry.sessionId ? [...prevList.filter((item) => item?.sessionId !== entry.sessionId), entry] : prevList;
+          const next = { ...prev, workspaceIds: nextIds, sandboxes: nextList };
+          sandboxInfoRef.current = next;
+          setSandboxInfo(next);
+          if (entry.workspaceId) {
+            const mergedIds = new Set(sandboxWorkspaceIdsRef.current);
+            mergedIds.add(entry.workspaceId);
+            sandboxWorkspaceIdsRef.current = mergedIds;
+            loomStore?.setState({ sandboxInfo: next, sandboxWorkspaceIds: mergedIds });
+          }
+        };
+        let backingWsId;
+        try {
+          if (ctx2.workspaces && typeof ctx2.workspaces.create === "function") {
+            const createdWs = await ctx2.workspaces.create({ path: alloc.path });
+            const rawId = typeof createdWs === "string" ? createdWs : createdWs?.workspaceId ?? createdWs?.id ?? createdWs?.workspace?.workspaceId;
+            if (typeof rawId === "string" && rawId.length > 0) {
+              backingWsId = rawId;
+              registerLocalSandbox({ workspaceId: backingWsId, path: alloc.path });
+              const knownWorkspaces = [...snapshotRef.current?.items ?? []];
+              if (!knownWorkspaces.some((ws) => ws?.workspaceId === backingWsId)) {
+                knownWorkspaces.push({
+                  workspaceId: backingWsId,
+                  path: alloc.path,
+                  title: folderBaseName(alloc.path)
+                });
+              }
+              await ensureChatBackingTitle({
+                ctx: ctx2,
+                targetWorkspaceId: backingWsId,
+                workspaces: knownWorkspaces,
+                sandboxWorkspaceIds: sandboxWorkspaceIdsRef.current,
+                chatTitle: t("sectionChats"),
+                fallbackTitle: t("heroPureChat")
+              });
+            }
+          }
+          if (forHeroPick && backingWsId) {
+            pendingSandboxRef.current = {
+              workspaceId: backingWsId,
+              path: alloc.path,
+              rootPath: alloc.rootPath || sandboxInfoRef.current.rootPath,
+              createdAt: Date.now()
+            };
+            return backingWsId;
+          }
+          const sessionId = backingWsId ? await ctx2.sessions.create({ workspaceId: backingWsId }) : await ctx2.sessions.create({ cwd: alloc.path });
+          registerLocalSandbox({
+            sessionId,
+            path: alloc.path,
+            rootPath: alloc.rootPath || sandboxInfoRef.current.rootPath,
+            ...backingWsId ? { workspaceId: backingWsId } : {},
+            status: "active",
+            createdAt: Date.now()
+          });
+          await bridge2.createChatSandbox({
+            sessionId,
+            path: alloc.path,
+            ...backingWsId ? { workspaceId: backingWsId } : {}
+          });
+          void refreshBindings();
+          void refreshSandboxes();
+          return forHeroPick ? backingWsId : { sessionId, workspaceId: backingWsId };
+        } catch (innerError) {
+          if (backingWsId) deleteBackingWorkspaces([backingWsId]);
+          throw innerError;
+        }
+      }
+      if (forHeroPick) {
+        if (chatsCwd !== void 0) {
+          const match = (snapshotRef.current?.items ?? []).find(
+            (item) => comparablePath(item.path) === comparablePath(chatsCwd)
+          );
+          if (match) return match.workspaceId;
+        }
+        return void 0;
+      }
+      return void 0;
+    }, [bridge2, ctx2, chatMode, chatsCwd, deleteBackingWorkspaces, loomStore, refreshBindings, refreshSandboxes, t]);
     const startChat = React.useCallback(async () => {
       const navigation = ctx2.get("uiWorkspace");
       if (navigation === void 0) return;
       try {
         if (chatMode === "scratch" && typeof bridge2.createChatSandbox === "function") {
-          const info = sandboxInfoRef.current.loaded ? sandboxInfoRef.current : await refreshSandboxes();
-          const reusableId = findReusableBlankSandbox(sessionState, snapshot, info);
-          if (reusableId !== void 0) {
-            navigation.openSession(reusableId);
-            return;
-          }
-          const alloc = await bridge2.createChatSandbox({});
-          const registerLocalSandbox = (entry) => {
-            const prev = sandboxInfoRef.current;
-            const prevIds = Array.isArray(prev.workspaceIds) ? prev.workspaceIds : [];
-            const nextIds = entry.workspaceId && !prevIds.includes(entry.workspaceId) ? [...prevIds, entry.workspaceId] : prevIds;
-            const prevList = Array.isArray(prev.sandboxes) ? prev.sandboxes : [];
-            const nextList = entry.sessionId ? [...prevList.filter((item) => item?.sessionId !== entry.sessionId), entry] : prevList;
-            const next = { ...prev, workspaceIds: nextIds, sandboxes: nextList };
-            sandboxInfoRef.current = next;
-            setSandboxInfo(next);
-          };
-          let backingWsId;
-          try {
-            if (ctx2.workspaces && typeof ctx2.workspaces.create === "function") {
-              const createdWs = await ctx2.workspaces.create({ path: alloc.path });
-              const rawId = typeof createdWs === "string" ? createdWs : createdWs?.workspaceId ?? createdWs?.id ?? createdWs?.workspace?.workspaceId;
-              if (typeof rawId === "string" && rawId.length > 0) {
-                backingWsId = rawId;
-                registerLocalSandbox({ workspaceId: backingWsId });
-                if (typeof ctx2.workspaces.rename === "function") {
-                  await Promise.resolve(ctx2.workspaces.rename(backingWsId, t("sectionChats"))).catch(() => {
-                  });
-                }
-              }
-            }
-            const sessionId2 = backingWsId ? await ctx2.sessions.create({ workspaceId: backingWsId }) : await ctx2.sessions.create({ cwd: alloc.path });
-            registerLocalSandbox({
-              sessionId: sessionId2,
-              path: alloc.path,
-              rootPath: alloc.rootPath || sandboxInfoRef.current.rootPath,
-              ...backingWsId ? { workspaceId: backingWsId } : {},
-              status: "active",
-              createdAt: Date.now()
-            });
-            await bridge2.createChatSandbox({
-              sessionId: sessionId2,
-              path: alloc.path,
-              ...backingWsId ? { workspaceId: backingWsId } : {}
-            });
-            void refreshBindings();
-            void refreshSandboxes();
-            navigation.openSession(sessionId2);
-          } catch (innerError) {
-            if (backingWsId) deleteBackingWorkspaces([backingWsId]);
-            throw innerError;
-          }
+          const result = await ensureChatWorkspace({ forHeroPick: false });
+          if (result?.sessionId) navigation.openSession(result.sessionId);
           return;
         }
         let target = chatsCwd;
@@ -7047,7 +7595,7 @@ function LoomSidebarHost({ bridge, ctx, search }) {
       } catch (cause) {
         setError(interpolate(t("saveFailed"), { message: cause.message }));
       }
-    }, [bridge2, ctx2, chatMode, chatsCwd, deleteBackingWorkspaces, pickFolder, put, refreshBindings, refreshSandboxes, sessionState, snapshot, t]);
+    }, [bridge2, ctx2, chatMode, chatsCwd, ensureChatWorkspace, pickFolder, put, t]);
     const setChatsFolder = React.useCallback(async (explicit) => {
       try {
         const picked = explicit ?? (await pickFolder(chatsCwd)).path;
@@ -7062,6 +7610,230 @@ function LoomSidebarHost({ bridge, ctx, search }) {
       setNotice("");
       void put({ chatsCwd: void 0 });
     }, [put]);
+    const recordPendingBind = React.useCallback((entry) => {
+      if (!entry || typeof entry.workspaceId !== "string" || entry.workspaceId.length === 0) return;
+      const stamped = { workspaceId: entry.workspaceId, projectId: entry.projectId, createdAt: Date.now() };
+      pendingBindRef.current = stamped;
+      loomStore?.setState({ pendingBind: stamped });
+      const byId = sessionStateRef.current?.byId ?? {};
+      const current = Object.values(byId).find((item) => (item?.retainedBy?.mainView ?? 0) > 0);
+      if (current && current.blank === true) {
+        const ws = (snapshotRef.current?.items ?? []).find((item) => item.workspaceId === entry.workspaceId);
+        const matchesWs = Boolean(
+          ws && (Array.isArray(ws.sessionIds) && ws.sessionIds.includes(current.id) || typeof ws.path === "string" && typeof current.cwd === "string" && comparablePath(ws.path) === comparablePath(current.cwd))
+        );
+        if (matchesWs) {
+          void setSessionBinding(current.id, entry.projectId).then(() => {
+            if (pendingBindRef.current === stamped) {
+              pendingBindRef.current = null;
+              loomStore?.setState({ pendingBind: null });
+            }
+          });
+        }
+      }
+    }, [loomStore, setSessionBinding]);
+    React.useEffect(() => {
+      loomStore?.setState({
+        projects,
+        bindings,
+        sandboxInfo,
+        sandboxWorkspaceIds,
+        workspaces: snapshot?.items ?? []
+      });
+      const byId = sessionState?.byId ?? {};
+      const current = Object.values(byId).find((item) => (item?.retainedBy?.mainView ?? 0) > 0);
+      const currentId = current?.id;
+      const allWorkspaces = snapshot?.items ?? [];
+      const now = Date.now();
+      const sessionInWorkspace = (ws) => Boolean(
+        currentId && ws && (Array.isArray(ws.sessionIds) && ws.sessionIds.includes(currentId) || typeof ws.path === "string" && typeof current?.cwd === "string" && comparablePath(ws.path) === comparablePath(current.cwd))
+      );
+      const pendingBind = pendingBindRef.current;
+      if (pendingBind) {
+        if (now - pendingBind.createdAt >= 15e3) {
+          pendingBindRef.current = null;
+          loomStore?.setState({ pendingBind: null });
+        } else if (currentId) {
+          const targetWs = allWorkspaces.find((item) => item.workspaceId === pendingBind.workspaceId);
+          if (sessionInWorkspace(targetWs)) {
+            pendingBindRef.current = null;
+            loomStore?.setState({ pendingBind: null });
+            void setSessionBinding(currentId, pendingBind.projectId);
+          }
+        }
+      }
+      const pendingSandbox = pendingSandboxRef.current;
+      if (pendingSandbox) {
+        if (now - pendingSandbox.createdAt >= 15e3) {
+          pendingSandboxRef.current = null;
+        } else if (currentId) {
+          const targetWs = allWorkspaces.find((item) => item.workspaceId === pendingSandbox.workspaceId);
+          if (sessionInWorkspace(targetWs)) {
+            pendingSandboxRef.current = null;
+            const prev = sandboxInfoRef.current;
+            const prevIds = Array.isArray(prev.workspaceIds) ? prev.workspaceIds : [];
+            const nextIds = prevIds.includes(pendingSandbox.workspaceId) ? prevIds : [...prevIds, pendingSandbox.workspaceId];
+            const prevList = Array.isArray(prev.sandboxes) ? prev.sandboxes : [];
+            const entry = {
+              sessionId: currentId,
+              path: pendingSandbox.path,
+              rootPath: pendingSandbox.rootPath,
+              workspaceId: pendingSandbox.workspaceId,
+              status: "active",
+              createdAt: now
+            };
+            const next = {
+              ...prev,
+              workspaceIds: nextIds,
+              sandboxes: [...prevList.filter((item) => item?.sessionId !== currentId), entry]
+            };
+            sandboxInfoRef.current = next;
+            setSandboxInfo(next);
+            void bridge2.createChatSandbox({
+              sessionId: currentId,
+              path: pendingSandbox.path,
+              workspaceId: pendingSandbox.workspaceId
+            }).then(() => {
+              void refreshBindings();
+              void refreshSandboxes();
+            }).catch(() => {
+            });
+          }
+        }
+      }
+      if (current && current.blank === true) {
+        const ws = allWorkspaces.find((item) => sandboxWorkspaceIds.has(item.workspaceId) && sessionInWorkspace(item));
+        if (ws && SANDBOX_DIR_PATTERN.test(String(ws.title ?? "")) && !healedWsIdsRef.current.has(ws.workspaceId)) {
+          healedWsIdsRef.current.add(ws.workspaceId);
+          void ensureChatBackingTitle({
+            ctx: ctx2,
+            targetWorkspaceId: ws.workspaceId,
+            workspaces: allWorkspaces,
+            sandboxWorkspaceIds,
+            chatTitle: t("sectionChats"),
+            fallbackTitle: t("heroPureChat")
+          });
+        }
+      }
+    }, [projects, bindings, sandboxInfo, sandboxWorkspaceIds, snapshot, sessionState, loomStore, bridge2, ctx2, refreshBindings, refreshSandboxes, setSessionBinding, t]);
+    const handleOpenSession = React.useCallback((sessionId) => {
+      const navigation = ctx2.get("uiWorkspace");
+      if (navigation !== void 0) navigation.openSession(sessionId);
+    }, [ctx2]);
+    const handleStartSession = React.useCallback((workspaceId, projectId) => {
+      const navigation = ctx2.get("uiWorkspace");
+      if (navigation === void 0 || workspaceId === void 0) return;
+      if (projectId !== void 0 && typeof navigation.connectWorkspace === "function") {
+        void (async () => {
+          try {
+            const sessionId = await navigation.connectWorkspace(workspaceId);
+            if (typeof sessionId === "string" && sessionId.length > 0) {
+              await setSessionBinding(sessionId, projectId);
+              navigation.openSession(sessionId);
+            }
+          } catch {
+            navigation.startSession(workspaceId);
+          }
+        })();
+        return;
+      }
+      navigation.startSession(workspaceId);
+    }, [ctx2, setSessionBinding]);
+    const handleNewProject = React.useCallback(() => setEditing({}), []);
+    const handleEditProject = React.useCallback((project) => setEditing(project), []);
+    const handleConvertWorkspace = React.useCallback((row) => setEditing({
+      initialTitle: row.title,
+      initialWorkspaceIds: [row.key]
+    }), []);
+    const handleOpenOrganize = React.useCallback(() => setOrganizing(true), []);
+    const handleOpenManageFolders = React.useCallback(() => setManagingFolders(true), []);
+    const handleDeleteProject = React.useCallback((project) => setDeleting(project), []);
+    const handlePreflightProject = React.useCallback((project) => setPreflighting(project), []);
+    const handleNewChat = React.useCallback(() => {
+      void startChat();
+    }, [startChat]);
+    const handleChangeChatStorage = React.useCallback(() => setStorageOpen(true), []);
+    const handleManageTempFiles = React.useCallback(() => setTempOpen(true), []);
+    const handleToggleChatMode = React.useCallback(() => {
+      const nextMode = chatMode === "fixed" ? "scratch" : "fixed";
+      setNotice("");
+      void put({ chatMode: nextMode });
+    }, [chatMode, put]);
+    const handleSetChatsCwd = React.useCallback((verb) => {
+      if (verb === "clear") clearChatsFolder();
+      else void setChatsFolder(void 0);
+    }, [clearChatsFolder, setChatsFolder]);
+    const handleMigrateSession = React.useCallback((id, title) => setMigrating({ id, title }), []);
+    const handleGraduateSession = React.useCallback((id, title) => setGraduating({ id, title, selectedProjectId: "" }), []);
+    const handleAssignProject = React.useCallback((id, title) => setAssigning({ id, title }), []);
+    const handleTogglePin = React.useCallback((sessionId, currentlyPinned) => {
+      const navigation = ctx2.get("uiWorkspace");
+      if (navigation === void 0) return;
+      const fn = currentlyPinned ? navigation.unpinSession : navigation.pinSession;
+      if (typeof fn === "function") void fn(sessionId).catch(() => {
+      });
+    }, [ctx2]);
+    const handleRenameSession = React.useCallback((sessionId, currentTitle) => {
+      setRenaming({ kind: "session", id: sessionId, title: currentTitle });
+    }, []);
+    const handleForkSession = React.useCallback((sessionId) => {
+      const navigation = ctx2.get("uiWorkspace");
+      if (navigation === void 0) return;
+      const parentEntry = bindingsRef.current?.[sessionId];
+      navigation.forkSession(sessionId).then((forkedId) => {
+        if (typeof forkedId === "string" && forkedId.length > 0 && parentEntry !== void 0) {
+          void setSessionBinding(forkedId, parentEntry.projectId);
+        }
+      }).catch(() => {
+      });
+    }, [ctx2, setSessionBinding]);
+    React.useEffect(() => {
+      if (!actionsRef) return void 0;
+      actionsRef.startChat = startChat;
+      actionsRef.ensureChatWorkspace = ensureChatWorkspace;
+      actionsRef.openNewProject = handleNewProject;
+      actionsRef.openPreflight = handlePreflightProject;
+      actionsRef.recordPendingBind = recordPendingBind;
+      return () => {
+        if (actionsRef.startChat === startChat) actionsRef.startChat = null;
+        if (actionsRef.ensureChatWorkspace === ensureChatWorkspace) actionsRef.ensureChatWorkspace = null;
+        if (actionsRef.openNewProject === handleNewProject) actionsRef.openNewProject = null;
+        if (actionsRef.openPreflight === handlePreflightProject) actionsRef.openPreflight = null;
+        if (actionsRef.recordPendingBind === recordPendingBind) actionsRef.recordPendingBind = null;
+      };
+    }, [actionsRef, startChat, ensureChatWorkspace, handleNewProject, handlePreflightProject, recordPendingBind]);
+    const handleArchiveSession = React.useCallback((sessionId) => {
+      const navigation = ctx2.get("uiWorkspace");
+      if (navigation !== void 0) {
+        void Promise.resolve(navigation.archiveSession(sessionId)).then(() => {
+          if (typeof bridge2.cleanupChatSandboxes === "function") {
+            void bridge2.cleanupChatSandboxes({ mode: "empty" }).then((res) => deleteBackingWorkspaces(res?.deletedWorkspaceIds)).catch(() => {
+            });
+          }
+        }).catch(() => {
+        });
+      }
+    }, [bridge2, ctx2, deleteBackingWorkspaces]);
+    const handleRenameWorkspace = React.useCallback((workspaceId, currentTitle) => {
+      setRenaming({ kind: "workspace", id: workspaceId, title: currentTitle });
+    }, []);
+    const handleDeleteWorkspace = React.useCallback((workspaceId) => {
+      const currentManifest = manifestRef.current ?? { projects: [] };
+      const impact = pruneWorkspaceFromManifest(currentManifest, workspaceId);
+      if (impact.updatedProjects.length === 0 && impact.removedProjects.length === 0) {
+        void ctx2.workspaces.delete(workspaceId).catch((cause) => {
+          setError(interpolate(t("saveFailed"), { message: cause?.message ?? String(cause) }));
+        });
+        return;
+      }
+      const ws = (snapshotRef.current?.items ?? []).find((item) => item.workspaceId === workspaceId);
+      setDeletingWorkspace({
+        workspaceId,
+        title: ws?.title || workspaceId,
+        updatedProjects: impact.updatedProjects,
+        removedProjects: impact.removedProjects
+      });
+    }, [ctx2, t]);
     return h(
       React.Fragment,
       null,
@@ -7083,127 +7855,44 @@ function LoomSidebarHost({ bridge, ctx, search }) {
         panelActive,
         bindScrollerRef,
         jumpRequest,
+        actionsRef,
+        loomStore,
         hiddenWorkspaceIds: sandboxWorkspaceIds,
         t,
         onAdvancedSearch: search && ((query, currentProjects) => search.open(query, projects, currentProjects)),
         searchEntryLabel: t("advancedSearch"),
         // Open through the navigation face, NOT `ctx.sessions.open` directly.
-        //
-        // `uiWorkspace.openSession` is what also clears the selected main panel
-        // (`layout.selectPanel(null)`), so choosing a session brings the centre
-        // column back to the Conversation. Calling the sessions service alone
-        // sets the current session but leaves whatever panel was selected in
-        // place — which strands the user on the Loom panel with no way back.
-        onOpenSession: (sessionId) => {
-          const navigation = ctx2.get("uiWorkspace");
-          if (navigation !== void 0) navigation.openSession(sessionId);
-        },
-        // Project `+` passes `projectId` (string); workspace `+` passes `null` (standalone).
-        // `connectWorkspace` returns the SessionId so Loom can persist the explicit binding
-        // before opening the session; falls back to `startSession` if unavailable.
-        onStartSession: (workspaceId, projectId) => {
-          const navigation = ctx2.get("uiWorkspace");
-          if (navigation === void 0 || workspaceId === void 0) return;
-          if (projectId !== void 0 && typeof navigation.connectWorkspace === "function") {
-            void (async () => {
-              try {
-                const sessionId = await navigation.connectWorkspace(workspaceId);
-                if (typeof sessionId === "string" && sessionId.length > 0) {
-                  await setSessionBinding(sessionId, projectId);
-                  navigation.openSession(sessionId);
-                }
-              } catch {
-                navigation.startSession(workspaceId);
-              }
-            })();
-            return;
-          }
-          navigation.startSession(workspaceId);
-        },
-        onNewProject: () => setEditing({}),
-        onEditProject: (project) => setEditing(project),
-        onConvertWorkspace: (row) => setEditing({
-          initialTitle: row.title,
-          initialWorkspaceIds: [row.key]
-        }),
-        onOpenOrganize: () => setOrganizing(true),
-        onOpenManageFolders: () => setManagingFolders(true),
-        onDeleteProject: (project) => setDeleting(project),
-        onPreflightProject: (project) => setPreflighting(project),
+        onOpenSession: handleOpenSession,
+        onStartSession: handleStartSession,
+        onNewProject: handleNewProject,
+        onEditProject: handleEditProject,
+        onConvertWorkspace: handleConvertWorkspace,
+        onOpenOrganize: handleOpenOrganize,
+        onOpenManageFolders: handleOpenManageFolders,
+        onDeleteProject: handleDeleteProject,
+        onPreflightProject: handlePreflightProject,
         // The 聊天 section's own entry point and its storage / mode menu.
         chatsCwd,
         chatMode,
         chatRootPath: sandboxInfo.rootPath || sandboxInfo.defaultRootPath,
         sandboxSessionIds,
         sandboxPaths,
-        onNewChat: () => {
-          void startChat();
-        },
-        onChangeChatStorage: () => setStorageOpen(true),
-        onManageTempFiles: () => setTempOpen(true),
-        onToggleChatMode: () => {
-          const nextMode = chatMode === "fixed" ? "scratch" : "fixed";
-          setNotice("");
-          void put({ chatMode: nextMode });
-        },
-        onSetChatsCwd: (verb) => {
-          if (verb === "clear") clearChatsFolder();
-          else void setChatsFolder(void 0);
-        },
-        onMigrateSession: (id, title) => setMigrating({ id, title }),
-        onGraduateSession: (id, title) => setGraduating({ id, title, selectedProjectId: "" }),
-        onAssignProject: (id, title) => setAssigning({ id, title }),
-        onTogglePin: (sessionId, currentlyPinned) => {
-          const navigation = ctx2.get("uiWorkspace");
-          if (navigation === void 0) return;
-          const fn = currentlyPinned ? navigation.unpinSession : navigation.pinSession;
-          if (typeof fn === "function") void fn(sessionId).catch(() => {
-          });
-        },
+        onNewChat: handleNewChat,
+        onChangeChatStorage: handleChangeChatStorage,
+        onManageTempFiles: handleManageTempFiles,
+        onToggleChatMode: handleToggleChatMode,
+        onSetChatsCwd: handleSetChatsCwd,
+        onMigrateSession: handleMigrateSession,
+        onGraduateSession: handleGraduateSession,
+        onAssignProject: handleAssignProject,
+        onTogglePin: handleTogglePin,
         // Session verbs. `rename` is a per-session property, not a list verb, so
         // it resolves the session binding first — the list store has no rename.
-        onRenameSession: (sessionId, currentTitle) => setRenaming({ kind: "session", id: sessionId, title: currentTitle }),
-        onForkSession: (sessionId) => {
-          const navigation = ctx2.get("uiWorkspace");
-          if (navigation === void 0) return;
-          const parentEntry = bindingsRef.current?.[sessionId];
-          navigation.forkSession(sessionId).then((forkedId) => {
-            if (typeof forkedId === "string" && forkedId.length > 0 && parentEntry !== void 0) {
-              void setSessionBinding(forkedId, parentEntry.projectId);
-            }
-          }).catch(() => {
-          });
-        },
-        onArchiveSession: (sessionId) => {
-          const navigation = ctx2.get("uiWorkspace");
-          if (navigation !== void 0) {
-            void Promise.resolve(navigation.archiveSession(sessionId)).then(() => {
-              if (typeof bridge2.cleanupChatSandboxes === "function") {
-                void bridge2.cleanupChatSandboxes({ mode: "empty" }).then((res) => deleteBackingWorkspaces(res?.deletedWorkspaceIds)).catch(() => {
-                });
-              }
-            }).catch(() => {
-            });
-          }
-        },
-        onRenameWorkspace: (workspaceId, currentTitle) => setRenaming({ kind: "workspace", id: workspaceId, title: currentTitle }),
-        onDeleteWorkspace: (workspaceId) => {
-          const currentManifest = manifestRef.current ?? { projects };
-          const impact = pruneWorkspaceFromManifest(currentManifest, workspaceId);
-          if (impact.updatedProjects.length === 0 && impact.removedProjects.length === 0) {
-            void ctx2.workspaces.delete(workspaceId).catch((cause) => {
-              setError(interpolate(t("saveFailed"), { message: cause?.message ?? String(cause) }));
-            });
-            return;
-          }
-          const ws = (snapshot?.items ?? []).find((item) => item.workspaceId === workspaceId);
-          setDeletingWorkspace({
-            workspaceId,
-            title: ws?.title || workspaceId,
-            updatedProjects: impact.updatedProjects,
-            removedProjects: impact.removedProjects
-          });
-        }
+        onRenameSession: handleRenameSession,
+        onForkSession: handleForkSession,
+        onArchiveSession: handleArchiveSession,
+        onRenameWorkspace: handleRenameWorkspace,
+        onDeleteWorkspace: handleDeleteWorkspace
       }),
       picking !== null && h(FolderPickerModal, {
         initialPath: picking.initialPath,
@@ -7643,11 +8332,523 @@ function LoomSidebarHost({ bridge, ctx, search }) {
     });
   };
 }
+function createLoomClientStore() {
+  let state = {
+    projects: [],
+    bindings: {},
+    sandboxInfo: {
+      loaded: false,
+      rootPath: "",
+      defaultRootPath: "",
+      isSystemDrive: false,
+      totalBytes: 0,
+      totalCount: 0,
+      workspaceIds: [],
+      sandboxes: []
+    },
+    sandboxWorkspaceIds: /* @__PURE__ */ new Set(),
+    workspaces: [],
+    activeTab: "projects",
+    currentSessionId: void 0,
+    pendingBind: null
+  };
+  const listeners = /* @__PURE__ */ new Set();
+  return {
+    getState: () => state,
+    setState: (patch) => {
+      if (!patch || typeof patch !== "object") return;
+      state = { ...state, ...patch };
+      for (const listener of listeners) listener();
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    }
+  };
+}
+function useLoomStore(store) {
+  const [, setTick] = React.useState(0);
+  React.useEffect(() => {
+    if (!store || typeof store.subscribe !== "function") return void 0;
+    return store.subscribe(() => setTick((tick) => tick + 1));
+  }, [store]);
+  return store ? store.getState() : void 0;
+}
+async function ensureChatBackingTitle({
+  ctx,
+  targetWorkspaceId,
+  workspaces = [],
+  sandboxWorkspaceIds,
+  chatTitle,
+  fallbackTitle
+} = {}) {
+  if (!ctx?.workspaces || typeof ctx.workspaces.rename !== "function") return;
+  if (typeof targetWorkspaceId !== "string" || targetWorkspaceId.length === 0) return;
+  const list = Array.isArray(workspaces) ? workspaces : [];
+  const usedTitles = new Set(list.map((ws) => ws?.title).filter((title) => typeof title === "string" && title.length > 0));
+  const occupiers = list.filter((ws) => ws && ws.workspaceId !== targetWorkspaceId && ws.title === chatTitle);
+  let desiredTitle = chatTitle;
+  for (const ws of occupiers) {
+    const base = folderBaseName(ws.path);
+    const isSandbox = Boolean(sandboxWorkspaceIds?.has(ws.workspaceId)) || SANDBOX_DIR_PATTERN.test(base);
+    if (!isSandbox) {
+      desiredTitle = typeof fallbackTitle === "string" && fallbackTitle.length > 0 ? fallbackTitle : chatTitle;
+      continue;
+    }
+    const parts = base.split("-");
+    const rawSuffix = SANDBOX_DIR_PATTERN.test(base) && parts.length > 1 ? parts[parts.length - 1] : ws.workspaceId.slice(-6);
+    let archivalTitle = `${chatTitle} \xB7 ${rawSuffix}`;
+    let counter = 2;
+    while (usedTitles.has(archivalTitle)) {
+      archivalTitle = `${chatTitle} \xB7 ${rawSuffix}-${counter}`;
+      counter += 1;
+    }
+    usedTitles.add(archivalTitle);
+    await Promise.resolve(ctx.workspaces.rename(ws.workspaceId, archivalTitle)).catch(() => {
+    });
+  }
+  const targetWs = list.find((ws) => ws?.workspaceId === targetWorkspaceId);
+  if (targetWs?.title !== desiredTitle) {
+    await Promise.resolve(ctx.workspaces.rename(targetWorkspaceId, desiredTitle)).catch(() => {
+    });
+  }
+}
+function latestRowUpdatedAt(row) {
+  let max = -1;
+  for (const session of row?.sessions ?? []) {
+    const ts = typeof session?.updatedAt === "number" ? session.updatedAt : 0;
+    if (ts > max) max = ts;
+  }
+  return max;
+}
+function resolveContextualNewTarget({ activeTab, derived, sessionBindings, sandboxWorkspaceIds } = {}) {
+  if (activeTab === "chats") return { kind: "chat" };
+  const projectRows = Array.isArray(derived?.projectRows) ? derived.projectRows : [];
+  const workspaceRows = Array.isArray(derived?.workspaceRows) ? derived.workspaceRows : [];
+  const chatSessions = Array.isArray(derived?.chatSessions) ? derived.chatSessions : [];
+  const currentId = derived?.current;
+  const bindings = sessionBindings && typeof sessionBindings === "object" ? sessionBindings : {};
+  const isSandbox = (id) => Boolean(sandboxWorkspaceIds?.has(id));
+  const rowHasSession = (row, id) => Array.isArray(row?.sessions) && row.sessions.some((session) => session?.id === id);
+  if (typeof currentId === "string" && currentId.length > 0) {
+    if (chatSessions.some((session) => session?.id === currentId)) {
+      return { kind: "chat" };
+    }
+    const binding = bindings[currentId];
+    if (binding?.projectId === null) {
+      const wsRow = workspaceRows.find((row) => rowHasSession(row, currentId) && !isSandbox(row.key));
+      if (wsRow) {
+        return {
+          kind: "workspace",
+          workspaceId: wsRow.key,
+          explicitStandalone: Array.isArray(wsRow.claimedBy) && wsRow.claimedBy.length > 0
+        };
+      }
+    } else if (typeof binding?.projectId === "string" && binding.projectId.length > 0) {
+      const projRow = projectRows.find((row) => row?.project?.id === binding.projectId && row?.startWorkspaceId);
+      if (projRow) {
+        return { kind: "project", projectId: projRow.project.id, workspaceId: projRow.startWorkspaceId };
+      }
+    }
+    const currentProj = projectRows.find((row) => rowHasSession(row, currentId) && row?.startWorkspaceId);
+    if (currentProj) {
+      return { kind: "project", projectId: currentProj.project.id, workspaceId: currentProj.startWorkspaceId };
+    }
+    const currentWs = workspaceRows.find((row) => rowHasSession(row, currentId) && !isSandbox(row.key));
+    if (currentWs) {
+      return {
+        kind: "workspace",
+        workspaceId: currentWs.key,
+        explicitStandalone: Array.isArray(currentWs.claimedBy) && currentWs.claimedBy.length > 0
+      };
+    }
+  }
+  let bestProj = null;
+  let bestProjTs = -1;
+  for (const row of projectRows) {
+    if (!row?.startWorkspaceId) continue;
+    const ts = latestRowUpdatedAt(row);
+    if (bestProj === null || ts > bestProjTs) {
+      bestProj = row;
+      bestProjTs = ts;
+    }
+  }
+  if (bestProj) {
+    return { kind: "project", projectId: bestProj.project.id, workspaceId: bestProj.startWorkspaceId };
+  }
+  let bestWs = null;
+  let bestWsTs = -1;
+  for (const row of workspaceRows) {
+    if (isSandbox(row?.key)) continue;
+    const ts = latestRowUpdatedAt(row);
+    if (bestWs === null || ts > bestWsTs) {
+      bestWs = row;
+      bestWsTs = ts;
+    }
+  }
+  if (bestWs) {
+    return {
+      kind: "workspace",
+      workspaceId: bestWs.key,
+      explicitStandalone: Array.isArray(bestWs.claimedBy) && bestWs.claimedBy.length > 0
+    };
+  }
+  return { kind: "chat" };
+}
+function resolveHeroProject({
+  sessionId,
+  workspaceId,
+  projects = [],
+  bindings = {},
+  pendingBind = null,
+  sandboxWorkspaceIds,
+  now = Date.now()
+} = {}) {
+  if (workspaceId && sandboxWorkspaceIds?.has(workspaceId)) return null;
+  const list = Array.isArray(projects) ? projects : [];
+  const binding = sessionId && bindings && typeof bindings === "object" ? bindings[sessionId] : void 0;
+  if (binding?.projectId === null) return null;
+  if (typeof binding?.projectId === "string" && binding.projectId.length > 0) {
+    return list.find((project) => project?.id === binding.projectId) ?? null;
+  }
+  if (pendingBind && pendingBind.workspaceId === workspaceId && now - pendingBind.createdAt < 15e3) {
+    if (pendingBind.projectId === null || pendingBind.projectId === void 0) return null;
+    return list.find((project) => project?.id === pendingBind.projectId) ?? null;
+  }
+  if (typeof workspaceId === "string" && workspaceId.length > 0) {
+    const matches = list.filter((project) => Array.isArray(project?.members) && project.members.some((member) => member?.workspaceId === workspaceId));
+    if (matches.length === 1) return matches[0];
+  }
+  return null;
+}
+function effectiveHeroSandboxIds(workspaces, sandboxWorkspaceIds) {
+  const effective = new Set(sandboxWorkspaceIds || []);
+  for (const ws of workspaces || []) {
+    if (!ws || typeof ws.workspaceId !== "string" || ws.workspaceId.length === 0) continue;
+    if (SANDBOX_DIR_PATTERN.test(folderBaseName(ws.path))) effective.add(ws.workspaceId);
+  }
+  return effective;
+}
+function renderHeroMenuLabel(title, meta) {
+  if (!meta) return title;
+  return h(
+    "span",
+    { className: "loom-hero-menu-label" },
+    h("span", { className: "loom-hero-menu-title" }, title),
+    h("span", { className: "loom-hero-menu-meta" }, meta)
+  );
+}
+function buildHeroPickerEntries({ projects = [], workspaces = [], sandboxWorkspaceIds, query = "", t } = {}) {
+  const wsList = Array.isArray(workspaces) ? workspaces : [];
+  const effectiveSandboxIds = effectiveHeroSandboxIds(wsList, sandboxWorkspaceIds);
+  const workspaceById = new Map(wsList.map((ws) => [ws.workspaceId, ws]));
+  const claimedIds = /* @__PURE__ */ new Set();
+  for (const project of projects || []) {
+    for (const member of project?.members ?? []) {
+      if (typeof member?.workspaceId === "string" && member.workspaceId.length > 0) {
+        claimedIds.add(member.workspaceId);
+      }
+    }
+  }
+  const needle = String(query ?? "").trim().toLowerCase();
+  const targetMap = /* @__PURE__ */ new Map();
+  const projectEntries = [];
+  let totalResolvableProjects = 0;
+  for (const project of projects || []) {
+    const rawMembers = [];
+    const seenMemberIds = /* @__PURE__ */ new Set();
+    for (const member of project?.members ?? []) {
+      const wsId = member?.workspaceId;
+      if (typeof wsId !== "string" || wsId.length === 0 || seenMemberIds.has(wsId)) continue;
+      if (effectiveSandboxIds.has(wsId)) continue;
+      const ws = workspaceById.get(wsId);
+      if (!ws) continue;
+      seenMemberIds.add(wsId);
+      rawMembers.push({ member, ws });
+    }
+    if (rawMembers.length === 0) continue;
+    totalResolvableProjects += 1;
+    const startWsId = projectStartWorkspaceId(project, workspaceById) ?? rawMembers[0].ws.workspaceId;
+    const members = [...rawMembers].sort((left, right) => {
+      const leftStart = left.ws.workspaceId === startWsId ? 0 : 1;
+      const rightStart = right.ws.workspaceId === startWsId ? 0 : 1;
+      return leftStart - rightStart;
+    });
+    const silk = projectSilkColor(project.id);
+    const projIcon = h("span", {
+      className: "loom-hero-menu-proj-icon",
+      style: silk ? { color: silk } : void 0,
+      "aria-hidden": "true"
+    }, h(IconLayersOutlineRegular, { size: 15 }));
+    const projectTitle = project.title || project.id;
+    if (needle === "") {
+      if (members.length === 1) {
+        const entryId = `project:${project.id}:${startWsId}`;
+        targetMap.set(entryId, { kind: "project", projectId: project.id, workspaceId: startWsId });
+        projectEntries.push({ id: entryId, label: projectTitle, icon: projIcon });
+      } else {
+        const submenu = members.map(({ member, ws }) => {
+          const entryId = `project:${project.id}:${ws.workspaceId}`;
+          targetMap.set(entryId, { kind: "project", projectId: project.id, workspaceId: ws.workspaceId });
+          const wsTitle = ws.title || ws.path || ws.workspaceId;
+          const metaParts = [];
+          if (ws.workspaceId === startWsId) metaParts.push(t("defaultStart"));
+          if (member.role === "readonly") metaParts.push(t("readonly"));
+          return {
+            id: entryId,
+            label: renderHeroMenuLabel(wsTitle, metaParts.join(" \xB7 ")),
+            icon: h(IconFolderCloseRegular, { size: 15 })
+          };
+        });
+        projectEntries.push({
+          id: `project-group:${project.id}`,
+          label: renderHeroMenuLabel(projectTitle, interpolate(t("heroFolderCount"), { count: members.length })),
+          icon: projIcon,
+          submenu
+        });
+      }
+    } else {
+      const projectMatches = String(projectTitle).toLowerCase().includes(needle);
+      const matchingMembers = projectMatches ? members : members.filter(({ ws }) => String(ws.title ?? "").toLowerCase().includes(needle) || String(ws.path ?? "").toLowerCase().includes(needle));
+      for (const { member, ws } of matchingMembers) {
+        const entryId = `project:${project.id}:${ws.workspaceId}`;
+        targetMap.set(entryId, { kind: "project", projectId: project.id, workspaceId: ws.workspaceId });
+        const wsTitle = ws.title || ws.path || ws.workspaceId;
+        const metaParts = [];
+        if (members.length > 1 && ws.workspaceId === startWsId) metaParts.push(t("defaultStart"));
+        if (member.role === "readonly") metaParts.push(t("readonly"));
+        const labelText = members.length === 1 ? projectTitle : `${projectTitle} \xB7 ${wsTitle}`;
+        projectEntries.push({
+          id: entryId,
+          label: renderHeroMenuLabel(labelText, metaParts.join(" \xB7 ")),
+          icon: projIcon
+        });
+      }
+    }
+  }
+  const standaloneAll = wsList.filter((ws) => ws && typeof ws.workspaceId === "string" && ws.workspaceId.length > 0 && !effectiveSandboxIds.has(ws.workspaceId) && !claimedIds.has(ws.workspaceId));
+  const standaloneMatching = needle === "" ? standaloneAll : standaloneAll.filter((ws) => String(ws.title ?? "").toLowerCase().includes(needle) || String(ws.path ?? "").toLowerCase().includes(needle));
+  const standaloneEntries = standaloneMatching.map((ws) => {
+    const entryId = `ws:${ws.workspaceId}`;
+    targetMap.set(entryId, { kind: "workspace", workspaceId: ws.workspaceId });
+    return {
+      id: entryId,
+      label: ws.title || ws.path || ws.workspaceId,
+      icon: h(IconFolderCloseRegular, { size: 15 })
+    };
+  });
+  const items = [];
+  if (projectEntries.length > 0) {
+    items.push({ type: "label", id: "::label-projects", text: t("heroGroupProjects") });
+    items.push(...projectEntries);
+  }
+  if (standaloneEntries.length > 0) {
+    items.push({ type: "label", id: "::label-folders", text: t("heroGroupFolders") });
+    items.push(...standaloneEntries);
+  }
+  const pureChatLabel = t("heroPureChat");
+  const includeChat = needle === "" || pureChatLabel.toLowerCase().includes(needle) || String(t("sectionChats")).toLowerCase().includes(needle) || "chat".includes(needle);
+  if (includeChat) {
+    if (items.length > 0) items.push({ type: "separator", id: "::sep-chat" });
+    items.push({
+      id: "::loom-chat",
+      label: pureChatLabel,
+      icon: h(IconNewChatOutlineRegular, { size: 15 })
+    });
+  }
+  const footer = [{
+    id: "::loom-new-project",
+    label: t("heroNewProject"),
+    icon: h(IconPlusOutlineRegular, { size: 15 })
+  }];
+  return {
+    items,
+    footer,
+    targetMap,
+    showSearch: totalResolvableProjects + standaloneAll.length > 1,
+    effectiveSandboxIds
+  };
+}
+function createHeroWorkspacePicker({ ctx, loomStore, actionsRef }) {
+  const fallbackTranslate = localTranslate(ctx);
+  function HeroWorkspacePickerBody({ open, anchorRef, selectedId, onPick, onClose, workspaces, t }) {
+    const fallbackRef = React.useRef(null);
+    const storeState = useLoomStore(loomStore) ?? {};
+    const [query, setQuery] = React.useState("");
+    const menuData = React.useMemo(
+      () => buildHeroPickerEntries({
+        projects: storeState.projects,
+        workspaces,
+        sandboxWorkspaceIds: storeState.sandboxWorkspaceIds,
+        query,
+        t
+      }),
+      [storeState.projects, workspaces, storeState.sandboxWorkspaceIds, query, t]
+    );
+    React.useEffect(() => {
+      if ((!open || !menuData.showSearch) && query !== "") setQuery("");
+    }, [open, menuData.showSearch, query]);
+    let menuSelectedId;
+    if (typeof selectedId === "string" && selectedId.length > 0) {
+      if (menuData.effectiveSandboxIds.has(selectedId)) {
+        menuSelectedId = "::loom-chat";
+      } else {
+        const activeProject = resolveHeroProject({
+          sessionId: storeState.currentSessionId,
+          workspaceId: selectedId,
+          projects: storeState.projects,
+          bindings: storeState.bindings,
+          pendingBind: storeState.pendingBind,
+          sandboxWorkspaceIds: menuData.effectiveSandboxIds
+        });
+        menuSelectedId = activeProject ? `project:${activeProject.id}:${selectedId}` : `ws:${selectedId}`;
+      }
+    }
+    const handleSelect = React.useCallback((id) => {
+      if (id === "::loom-new-project") {
+        onClose?.();
+        actionsRef?.openNewProject?.();
+        return;
+      }
+      if (id === "::loom-chat") {
+        onClose?.();
+        void (async () => {
+          try {
+            if (typeof actionsRef?.ensureChatWorkspace === "function") {
+              const wsId = await actionsRef.ensureChatWorkspace({ forHeroPick: true });
+              if (typeof wsId === "string" && wsId.length > 0) {
+                onPick?.(wsId);
+                return;
+              }
+            }
+          } catch {
+          }
+          void actionsRef?.startChat?.();
+        })();
+        return;
+      }
+      const target = menuData.targetMap.get(id);
+      if (!target) return;
+      if (target.kind === "project") {
+        actionsRef?.recordPendingBind?.({ workspaceId: target.workspaceId, projectId: target.projectId });
+        onPick?.(target.workspaceId);
+      } else if (target.kind === "workspace") {
+        actionsRef?.recordPendingBind?.({ workspaceId: target.workspaceId, projectId: void 0 });
+        onPick?.(target.workspaceId);
+      }
+    }, [menuData.targetMap, onClose, onPick]);
+    return h(Menu, {
+      open: Boolean(open),
+      anchor: null,
+      anchorRef: anchorRef ?? fallbackRef,
+      items: menuData.items,
+      footer: menuData.footer,
+      search: menuData.showSearch ? {
+        label: t("heroSearchPlaceholder"),
+        value: query,
+        onChange: setQuery,
+        emptyMessage: t("heroNoResults"),
+        skipAutoFocusOnTouch: true
+      } : void 0,
+      maxVisibleRows: 8,
+      selectedId: menuSelectedId,
+      onSelect: handleSelect,
+      onClose,
+      side: "bottom",
+      portal: true,
+      listClassName: "loom-hero-picker-menu"
+    });
+  }
+  function HeroWorkspacePickerSeated(props) {
+    const workspaces = props.useWorkspaces((state) => state?.items ?? []);
+    return h(HeroWorkspacePickerBody, { ...props, workspaces });
+  }
+  function HeroWorkspacePickerUnseated(props) {
+    const storeState = useLoomStore(loomStore);
+    return h(HeroWorkspacePickerBody, { ...props, workspaces: storeState?.workspaces ?? [] });
+  }
+  return function LoomHeroWorkspacePicker(props) {
+    const t = typeof props?.t === "function" ? props.t : fallbackTranslate;
+    if (typeof props?.useWorkspaces === "function") {
+      return h(HeroWorkspacePickerSeated, { ...props, t });
+    }
+    return h(HeroWorkspacePickerUnseated, { ...props, t });
+  };
+}
+function createHeroProjectBadge({ ctx, loomStore, actionsRef }) {
+  const fallbackTranslate = localTranslate(ctx);
+  function HeroProjectBadgeBody({ sessionId, workspaces, t }) {
+    const storeState = useLoomStore(loomStore) ?? {};
+    const wsList = Array.isArray(workspaces) ? workspaces : [];
+    const effectiveSandboxIds = effectiveHeroSandboxIds(wsList, storeState.sandboxWorkspaceIds);
+    const ws = typeof sessionId === "string" && sessionId.length > 0 ? wsList.find((item) => Array.isArray(item?.sessionIds) && item.sessionIds.includes(sessionId)) : void 0;
+    const project = resolveHeroProject({
+      sessionId,
+      workspaceId: ws?.workspaceId,
+      projects: storeState.projects,
+      bindings: storeState.bindings,
+      pendingBind: storeState.pendingBind,
+      sandboxWorkspaceIds: effectiveSandboxIds
+    });
+    if (!project) return null;
+    const silk = projectSilkColor(project.id);
+    const memberCount = Array.isArray(project.members) ? project.members.length : 0;
+    const button = h(
+      "button",
+      {
+        type: "button",
+        className: "loom-hero-project-chip",
+        style: silk ? { "--loom-silk": silk } : void 0,
+        "aria-label": t("heroPreflightTip"),
+        onClick: () => actionsRef?.openPreflight?.(project)
+      },
+      h(
+        "span",
+        { className: "loom-hero-project-chip-icon", "aria-hidden": "true" },
+        h(IconLayersOutlineRegular, { size: 13 })
+      ),
+      h("span", { className: "loom-hero-project-chip-title" }, project.title || project.id),
+      memberCount > 1 && h(
+        "span",
+        { className: "loom-hero-project-chip-count" },
+        `\xB7 ${interpolate(t("heroFolderCount"), { count: memberCount })}`
+      )
+    );
+    return Tooltip ? h(Tooltip, { label: t("heroPreflightTip"), delayMs: 300, side: "bottom" }, button) : button;
+  }
+  function HeroProjectBadgeSeated(props) {
+    const workspaces = props.useWorkspaces((state) => state?.items ?? []);
+    return h(HeroProjectBadgeBody, { ...props, workspaces });
+  }
+  function HeroProjectBadgeUnseated(props) {
+    const storeState = useLoomStore(loomStore);
+    return h(HeroProjectBadgeBody, { ...props, workspaces: storeState?.workspaces ?? [] });
+  }
+  return function LoomHeroProjectBadge(props) {
+    const t = typeof props?.t === "function" ? props.t : fallbackTranslate;
+    if (typeof props?.useWorkspaces === "function") {
+      return h(HeroProjectBadgeSeated, { ...props, t });
+    }
+    return h(HeroProjectBadgeUnseated, { ...props, t });
+  };
+}
 function apply(ctx) {
   ctx.effect(installStyles, "dsh-loom: styles");
   ctx.effect(() => ctx.locale.register(NS, dictionaries), "dsh-loom: dictionaries");
   const bridge = createBridge(ctx);
   const search = createSearchPanel({ bridge, ctx, translate: localTranslate(ctx) });
+  const loomStore = createLoomClientStore();
+  const actionsRef = {
+    startChat: null,
+    ensureChatWorkspace: null,
+    startContextualNewSession: null,
+    selectChatsTab: null,
+    openNewProject: null,
+    openPreflight: null,
+    recordPendingBind: null
+  };
   const probe = (read) => {
     try {
       return read();
@@ -7687,7 +8888,7 @@ function apply(ctx) {
       bridge,
       "sidebar.workspaces",
       { name: "sidebar.workspaces", priority: -100, locale: NS },
-      LoomSidebarHost({ bridge, ctx, search })
+      LoomSidebarHost({ bridge, ctx, search, actionsRef, loomStore })
     ));
     report(bridge, { event: "inject", slot: "sidebar.workspaces", ok: true });
   } catch (error) {
@@ -7700,12 +8901,48 @@ function apply(ctx) {
     });
   }
   try {
+    ctx.slots.inject("conversation.hero.workspace", contribute(
+      ctx,
+      bridge,
+      "conversation.hero.workspace",
+      { name: "conversation.hero.workspace", priority: -100, locale: NS },
+      createHeroWorkspacePicker({ ctx, loomStore, actionsRef })
+    ));
+    report(bridge, { event: "inject", slot: "conversation.hero.workspace", ok: true });
+  } catch (error) {
+    report(bridge, {
+      event: "inject",
+      slot: "conversation.hero.workspace",
+      ok: false,
+      message: String(error?.message ?? error),
+      stack: String(error?.stack ?? "").slice(0, 1200)
+    });
+  }
+  try {
+    ctx.slots.inject("conversation.hero.options", contribute(
+      ctx,
+      bridge,
+      "conversation.hero.options",
+      { name: "conversation.hero.options", id: "dsh-loom:hero-project", locale: NS },
+      createHeroProjectBadge({ ctx, loomStore, actionsRef })
+    ));
+    report(bridge, { event: "inject", slot: "conversation.hero.options", ok: true });
+  } catch (error) {
+    report(bridge, {
+      event: "inject",
+      slot: "conversation.hero.options",
+      ok: false,
+      message: String(error?.message ?? error),
+      stack: String(error?.stack ?? "").slice(0, 1200)
+    });
+  }
+  try {
     ctx.slots.inject("sidebar.session.action", contribute(
       ctx,
       bridge,
       "sidebar.session.action",
       { name: "sidebar.session.action", id: "dsh-loom:tools-collapse", locale: NS },
-      createToolsCollapseAction(ctx)
+      createToolsCollapseAction(ctx, actionsRef)
     ));
     report(bridge, { event: "inject", slot: "sidebar.session.action", ok: true });
   } catch (error) {
@@ -7731,11 +8968,18 @@ module.exports = {
   ProjectEditor,
   QuickOrganizeModal,
   apply,
+  buildHeroPickerEntries,
   createBridge,
+  createHeroProjectBadge,
+  createHeroWorkspacePicker,
+  createLoomClientStore,
   createToolsCollapseAction,
   deriveSections,
+  ensureChatBackingTitle,
   inject,
   name,
-  renderPlanText
+  renderPlanText,
+  resolveContextualNewTarget,
+  resolveHeroProject
 };
 return module.exports; } });

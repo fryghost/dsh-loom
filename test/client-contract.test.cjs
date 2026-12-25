@@ -100,6 +100,17 @@ test('claims sidebar.workspaces so the three tabs unify projects, folders, and c
   assert.match(code, /LoomSidebarHost/, 'the sections come from the Loom sidebar host');
 });
 
+test('claims conversation.hero.workspace and registers conversation.hero.options', () => {
+  assert.match(code, /ctx\.slots\.inject\('conversation\.hero\.workspace'/,
+    'Hero workspace selector must be replaced so raw sandboxes and claimed folders stay hidden');
+  assert.match(code, /name:\s*'conversation\.hero\.workspace',\s*priority:\s*-100/,
+    'Hero workspace picker claims priority -100 to shadow the shipped picker');
+  assert.match(code, /ctx\.slots\.inject\('conversation\.hero\.options'/,
+    'Hero project badge rides conversation.hero.options');
+  assert.match(code, /name:\s*'conversation\.hero\.options',\s*id:\s*'dsh-loom:hero-project'/,
+    'list entry provides an explicit id');
+});
+
 test('registers an advanced search page reached from the sidebar browser', () => {
   assert.doesNotMatch(code, /name:\s*'sidebar\.panellist'/,
     'a global navigation row is too expensive for a duplicate project list');
