@@ -38,23 +38,70 @@ const PROFILE_SKILL_LOCATOR = Object.freeze({ kind: 'virtual-loom-profile' });
 
 /** Directory entries that identify a project root, matching DSH's default. */
 const PROJECT_ROOT_MARKERS = ['.git'];
+const PROJECT_ROOT_CACHE_TTL_MS = 10_000;
+const MAX_PROJECT_ROOT_CACHE = 512;
+const MAX_SKILL_META_CACHE = 512;
+
+const projectRootCache = new Map();
+const skillMetaCache = new Map();
+
+function setBounded(map, key, value, maxSize) {
+  map.delete(key);
+  while (map.size >= maxSize) {
+    map.delete(map.keys().next().value);
+  }
+  map.set(key, value);
+}
+
+async function runBounded(items, concurrency, worker) {
+  if (items.length === 0) return [];
+  const results = new Array(items.length);
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  let nextIndex = 0;
+  await Promise.all(Array.from({ length: limit }, async () => {
+    for (;;) {
+      const index = nextIndex;
+      if (index >= items.length) return;
+      nextIndex += 1;
+      results[index] = await worker(items[index], index);
+    }
+  }));
+  return results;
+}
 
 async function findProjectRoot(cwd, options = {}) {
+  const useCache = options.stat === undefined;
+  if (useCache) {
+    const cached = projectRootCache.get(cwd);
+    if (cached && cached.expiresAt > Date.now()) return cached.root;
+  }
   const statImpl = options.stat ?? stat;
   let current = cwd;
+  let resolved = cwd;
   for (;;) {
     for (const marker of PROJECT_ROOT_MARKERS) {
       try {
         await statImpl(join(current, marker));
-        return current;
+        resolved = current;
+        if (useCache) {
+          setBounded(projectRootCache, cwd, { root: resolved, expiresAt: Date.now() + PROJECT_ROOT_CACHE_TTL_MS }, MAX_PROJECT_ROOT_CACHE);
+        }
+        return resolved;
       } catch {
         // Marker absent at this level; keep walking up.
       }
     }
     const parent = dirnameOf(current);
-    if (parent === current) return cwd;
+    if (parent === current) {
+      resolved = cwd;
+      break;
+    }
     current = parent;
   }
+  if (useCache) {
+    setBounded(projectRootCache, cwd, { root: resolved, expiresAt: Date.now() + PROJECT_ROOT_CACHE_TTL_MS }, MAX_PROJECT_ROOT_CACHE);
+  }
+  return resolved;
 }
 
 function dirnameOf(path) {
@@ -103,8 +150,36 @@ async function listSkillFiles(rootPath, options = {}) {
 }
 
 function createSkillProvider(deps) {
+  const useMetaCache = deps.readText === undefined && deps.stat === undefined;
   const readText = deps.readText ?? (async path => await readFile(path, { encoding: 'utf8' }));
   const realpathImpl = deps.realpath ?? realpath;
+
+  const readSkillMetadata = async (filePath) => {
+    if (useMetaCache) {
+      let sig;
+      try {
+        const info = await stat(filePath, { bigint: true });
+        if (!info.isFile()) return undefined;
+        sig = `${info.mtimeNs}:${info.size}`;
+      } catch {
+        skillMetaCache.delete(filePath);
+        return undefined;
+      }
+      const cached = skillMetaCache.get(filePath);
+      if (cached && cached.sig === sig) return cached.parsed;
+      const raw = await safeRead(readText, filePath);
+      if (raw === undefined) {
+        skillMetaCache.delete(filePath);
+        return undefined;
+      }
+      const parsed = parseSkillMetadata(raw);
+      setBounded(skillMetaCache, filePath, { sig, parsed }, MAX_SKILL_META_CACHE);
+      return parsed;
+    }
+    const raw = await safeRead(readText, filePath);
+    if (raw === undefined) return undefined;
+    return parseSkillMetadata(raw);
+  };
 
   return {
     name: PROVIDER_NAME,
@@ -124,29 +199,42 @@ function createSkillProvider(deps) {
         const key = normalizeComparablePath(value);
         if (key.length > 0) activeKeys.add(key);
       };
+      const [canonicalCwd, cwdRoot] = await Promise.all([
+        safeRealpath(cwd, realpathImpl),
+        findProjectRoot(cwd, deps),
+      ]);
       addActiveKey(cwd);
-      addActiveKey(await safeRealpath(cwd, realpathImpl));
-      const cwdRoot = await findProjectRoot(cwd, deps);
+      addActiveKey(canonicalCwd);
       addActiveKey(cwdRoot);
-      addActiveKey(await safeRealpath(cwdRoot, realpathImpl));
+      const canonicalRoot = cwdRoot === cwd ? canonicalCwd : await safeRealpath(cwdRoot, realpathImpl);
+      addActiveKey(canonicalRoot);
 
-      const rawCandidates = [];
+      const pendingRoots = [];
       let globalMemberIndex = 0;
 
-      for (const { project, pathsByWorkspaceId } of located.projects) {
+      for (const { project, pathsByWorkspaceId, canonicalPathsByWorkspaceId } of located.projects) {
         const memberMeta = new Map();
+        const canonicalJobs = [];
         for (const member of project?.members ?? []) {
           const base = pathsByWorkspaceId?.[member.workspaceId];
-          const canonicalBase = typeof base === 'string' && base.length > 0
-            ? await safeRealpath(base, realpathImpl)
-            : base;
-          memberMeta.set(member.workspaceId, {
+          const providedCanonical = canonicalPathsByWorkspaceId?.[member.workspaceId];
+          const meta = {
             role: member.role === ROLE_READONLY ? ROLE_READONLY : ROLE_WRITABLE,
             memberIndex: globalMemberIndex++,
             base,
-            canonicalBase,
-          });
+            canonicalBase: typeof providedCanonical === 'string' && providedCanonical.length > 0
+              ? providedCanonical
+              : base,
+          };
+          memberMeta.set(member.workspaceId, meta);
+          if (!(typeof providedCanonical === 'string' && providedCanonical.length > 0)
+            && typeof base === 'string' && base.length > 0) {
+            canonicalJobs.push(safeRealpath(base, realpathImpl).then(resolved => {
+              meta.canonicalBase = resolved;
+            }));
+          }
         }
+        if (canonicalJobs.length > 0) await Promise.all(canonicalJobs);
 
         const { roots } = skillRoots.skillRootsForProject(project, pathsByWorkspaceId);
         for (const root of roots) {
@@ -158,25 +246,40 @@ function createSkillProvider(deps) {
             || (canonicalKey.length > 0 && activeKeys.has(canonicalKey))) {
             continue;
           }
-
-          for (const file of await listSkillFiles(root.path, deps)) {
-            const raw = await safeRead(readText, file.path);
-            if (raw === undefined) continue;
-            const parsed = parseSkillMetadata(raw);
-            if (parsed === undefined) continue;
-
-            rawCandidates.push({
-              name: parsed.name,
-              description: parsed.description,
-              invocation: parsed.invocation,
-              ...parsed.whenToUse === undefined ? {} : { whenToUse: parsed.whenToUse },
-              role: meta.role,
-              memberIndex: meta.memberIndex,
-              path: file.path,
-              directory: file.directory,
-            });
-          }
+          pendingRoots.push({ root, meta });
         }
+      }
+
+      const listedByRoot = await Promise.all(
+        pendingRoots.map(item => listSkillFiles(item.root.path, deps)),
+      );
+      const fileItems = [];
+      for (let i = 0; i < pendingRoots.length; i += 1) {
+        const { meta } = pendingRoots[i];
+        for (const file of listedByRoot[i]) {
+          fileItems.push({ file, meta });
+        }
+      }
+
+      const parsedEntries = await runBounded(fileItems, 16, async ({ file, meta }) => {
+        const parsed = await readSkillMetadata(file.path);
+        return parsed === undefined ? undefined : { parsed, file, meta };
+      });
+
+      const rawCandidates = [];
+      for (const entry of parsedEntries) {
+        if (entry === undefined) continue;
+        const { parsed, file, meta } = entry;
+        rawCandidates.push({
+          name: parsed.name,
+          description: parsed.description,
+          invocation: parsed.invocation,
+          ...parsed.whenToUse === undefined ? {} : { whenToUse: parsed.whenToUse },
+          role: meta.role,
+          memberIndex: meta.memberIndex,
+          path: file.path,
+          directory: file.directory,
+        });
       }
 
       const { winners } = resolveSkillCollisions(rawCandidates);

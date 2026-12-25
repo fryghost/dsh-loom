@@ -9,7 +9,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import manifestCore from '../core/manifest.cjs';
@@ -18,7 +18,45 @@ const { normalizeComparablePath } = manifestCore;
 
 const SANDBOXES_SCHEMA_VERSION = 1;
 const VALID_STATUSES = new Set(['pending', 'active', 'graduated', 'archived']);
+const MAX_CACHE_ENTRIES = 64;
 const writeQueues = new Map();
+const sandboxCache = new Map();
+const inFlightReads = new Map();
+
+async function statSignature(filePath) {
+  try {
+    const info = await stat(filePath, { bigint: true });
+    return `${info.mtimeNs}:${info.ctimeNs}:${info.size}:${info.ino}`;
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null;
+    return 'err';
+  }
+}
+
+function buildComparablePaths(sandboxes) {
+  const paths = [];
+  for (const entry of Object.values(sandboxes)) {
+    const comp = normalizeComparablePath(entry.path);
+    if (comp.length > 0) paths.push(comp);
+  }
+  return paths;
+}
+
+function setSandboxCache(filePath, sig, result, comparablePaths) {
+  if (!sig || sig === 'err') {
+    sandboxCache.delete(filePath);
+    return;
+  }
+  sandboxCache.delete(filePath);
+  while (sandboxCache.size >= MAX_CACHE_ENTRIES) {
+    sandboxCache.delete(sandboxCache.keys().next().value);
+  }
+  sandboxCache.set(filePath, {
+    sig,
+    result,
+    comparablePaths: comparablePaths ?? buildComparablePaths(result.sandboxes),
+  });
+}
 
 function enqueue(filePath, task) {
   const previous = writeQueues.get(filePath) ?? Promise.resolve();
@@ -78,15 +116,57 @@ function normalizeStore(raw) {
   return { sandboxes, graduationNotes };
 }
 
-async function loadSandboxes(filePath) {
+async function readAndNormalizeSandboxes(filePath, sig) {
   try {
     const text = await readFile(filePath, { encoding: 'utf8' });
     const parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
-    return { ...normalizeStore(parsed), path: filePath };
+    const result = { ...normalizeStore(parsed), path: filePath };
+    const comparablePaths = buildComparablePaths(result.sandboxes);
+    if (sig !== undefined) setSandboxCache(filePath, sig, result, comparablePaths);
+    return { result, comparablePaths };
   } catch (error) {
-    if (error?.code === 'ENOENT') return { sandboxes: {}, graduationNotes: {}, path: filePath };
-    return { sandboxes: {}, graduationNotes: {}, path: filePath, corrupted: true };
+    if (error?.code === 'ENOENT') {
+      if (sig !== undefined) sandboxCache.delete(filePath);
+      return { result: { sandboxes: {}, graduationNotes: {}, path: filePath }, comparablePaths: [] };
+    }
+    const result = { sandboxes: {}, graduationNotes: {}, path: filePath, corrupted: true };
+    if (sig !== undefined) setSandboxCache(filePath, sig, result, []);
+    return { result, comparablePaths: [] };
   }
+}
+
+/** Zero-copy stat-validated reader returning normalized data + precomputed comparable paths. */
+async function loadSandboxesCached(filePath) {
+  const sig = await statSignature(filePath);
+  if (sig === null) {
+    sandboxCache.delete(filePath);
+    return { result: { sandboxes: {}, graduationNotes: {}, path: filePath }, comparablePaths: [] };
+  }
+  if (sig !== 'err') {
+    const cached = sandboxCache.get(filePath);
+    if (cached && cached.sig === sig) {
+      return { result: cached.result, comparablePaths: cached.comparablePaths };
+    }
+    const flightKey = `${filePath}::${sig}`;
+    const existing = inFlightReads.get(flightKey);
+    if (existing !== undefined) return existing;
+    const promise = readAndNormalizeSandboxes(filePath, sig).finally(() => {
+      if (inFlightReads.get(flightKey) === promise) inFlightReads.delete(flightKey);
+    });
+    inFlightReads.set(flightKey, promise);
+    return promise;
+  }
+  return readAndNormalizeSandboxes(filePath);
+}
+
+async function loadSandboxes(filePath) {
+  const { result } = await loadSandboxesCached(filePath);
+  return {
+    sandboxes: { ...result.sandboxes },
+    graduationNotes: { ...result.graduationNotes },
+    path: filePath,
+    ...result.corrupted ? { corrupted: true } : {},
+  };
 }
 
 async function saveStoreAtomic(filePath, data) {
@@ -101,7 +181,10 @@ async function saveStoreAtomic(filePath, data) {
     await rm(tmp, { force: true }).catch(() => {});
     throw error;
   }
-  return { ...normalized, path: filePath };
+  const result = { ...normalized, path: filePath };
+  const sig = await statSignature(filePath);
+  setSandboxCache(filePath, sig, result);
+  return result;
 }
 
 async function registerPendingSandbox(filePath, { key, path, rootPath, workspaceId, createdAt = Date.now() } = {}) {
@@ -208,6 +291,35 @@ async function removeSandbox(filePath, key) {
   });
 }
 
+async function removeSandboxesBatch(filePath, keys) {
+  const targets = [];
+  const seen = new Set();
+  for (const rawKey of keys || []) {
+    const id = typeof rawKey === 'string' ? rawKey.trim() : '';
+    if (id.length === 0 || seen.has(id)) continue;
+    seen.add(id);
+    targets.push(id);
+  }
+  if (targets.length === 0) return { removedCount: 0, removedKeys: [], ...(await loadSandboxes(filePath)) };
+  return enqueue(filePath, async () => {
+    const current = await loadSandboxes(filePath);
+    const nextSandboxes = { ...current.sandboxes };
+    const removedKeys = [];
+    for (const id of targets) {
+      if (Object.prototype.hasOwnProperty.call(nextSandboxes, id)) {
+        delete nextSandboxes[id];
+        removedKeys.push(id);
+      }
+    }
+    if (removedKeys.length === 0) return { removedCount: 0, removedKeys, ...current };
+    const saved = await saveStoreAtomic(filePath, {
+      sandboxes: nextSandboxes,
+      graduationNotes: current.graduationNotes,
+    });
+    return { removedCount: removedKeys.length, removedKeys, ...saved };
+  });
+}
+
 async function setGraduationNote(filePath, sessionId, note) {
   const id = typeof sessionId === 'string' ? sessionId.trim() : '';
   if (id.length === 0) throw new TypeError('sessionId is required');
@@ -227,18 +339,18 @@ async function setGraduationNote(filePath, sessionId, note) {
 async function getGraduationNote(filePath, sessionId) {
   const id = typeof sessionId === 'string' ? sessionId.trim() : '';
   if (id.length === 0) return undefined;
-  const current = await loadSandboxes(filePath);
-  return current.graduationNotes[id];
+  const { result } = await loadSandboxesCached(filePath);
+  return Object.prototype.hasOwnProperty.call(result.graduationNotes, id)
+    ? result.graduationNotes[id]
+    : undefined;
 }
 
 async function isManagedPathInStore(filePath, cwd) {
   if (typeof cwd !== 'string' || cwd.trim().length === 0) return false;
   const currentCwd = normalizeComparablePath(cwd);
   if (currentCwd.length === 0) return false;
-  const current = await loadSandboxes(filePath);
-  for (const entry of Object.values(current.sandboxes)) {
-    const sandbox = normalizeComparablePath(entry.path);
-    if (sandbox.length === 0) continue;
+  const { comparablePaths } = await loadSandboxesCached(filePath);
+  for (const sandbox of comparablePaths) {
     if (currentCwd === sandbox || currentCwd.startsWith(`${sandbox}/`)) return true;
   }
   return false;
@@ -251,8 +363,10 @@ export {
   getGraduationNote,
   isManagedPathInStore,
   loadSandboxes,
+  loadSandboxesCached,
   registerPendingSandbox,
   removeSandbox,
+  removeSandboxesBatch,
   setGraduationNote,
   updateSandbox,
   upsertSandbox,

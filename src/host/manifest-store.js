@@ -17,7 +17,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import manifest from '../core/manifest.cjs';
@@ -27,6 +27,32 @@ const { chatsFolderOf, createEmptyManifest, normalizeChatMode, readManifest, nor
 const MANIFEST_DIR = 'projects';
 const MANIFEST_FILE = 'manifest.json';
 const MANIFEST_VERSION = 1;
+const MAX_CACHE_ENTRIES = 64;
+
+const manifestCache = new Map();
+const inFlightManifestReads = new Map();
+
+async function statSignature(filePath) {
+  try {
+    const info = await stat(filePath, { bigint: true });
+    return `${info.mtimeNs}:${info.ctimeNs}:${info.size}:${info.ino}`;
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null;
+    return 'err';
+  }
+}
+
+function setManifestCache(path, sig, result) {
+  if (!sig || sig === 'err') {
+    manifestCache.delete(path);
+    return;
+  }
+  manifestCache.delete(path);
+  while (manifestCache.size >= MAX_CACHE_ENTRIES) {
+    manifestCache.delete(manifestCache.keys().next().value);
+  }
+  manifestCache.set(path, { sig, result });
+}
 
 function computeRevision(rawText) {
   if (typeof rawText !== 'string' || rawText.length === 0) return '';
@@ -52,15 +78,16 @@ function manifestPath(dshHome) {
  *
  * @returns `{ manifest, ok, path, revision, error? }`.
  */
-async function loadManifest(dshHome, options = {}) {
-  const path = manifestPath(dshHome);
+async function readAndNormalizeManifest(path, options = {}, sig) {
   const readFileImpl = options.readFile ?? readFile;
   let raw;
   try {
     raw = await readFileImpl(path, { encoding: 'utf8' });
   } catch (error) {
     if (error?.code === 'ENOENT') {
-      return { manifest: createEmptyManifest(), ok: true, path, revision: '' };
+      const empty = { manifest: createEmptyManifest(), ok: true, path, revision: '' };
+      if (sig !== undefined) manifestCache.delete(path);
+      return empty;
     }
     return { manifest: createEmptyManifest(), ok: false, path, revision: '', error: String(error?.message ?? error) };
   }
@@ -70,20 +97,61 @@ async function loadManifest(dshHome, options = {}) {
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
-    return { manifest: createEmptyManifest(), ok: false, path, revision, error: `invalid JSON: ${String(error?.message ?? error)}` };
+    const result = { manifest: createEmptyManifest(), ok: false, path, revision, error: `invalid JSON: ${String(error?.message ?? error)}` };
+    if (sig !== undefined) setManifestCache(path, sig, result);
+    return result;
   }
 
-  const result = readManifest(parsed, options);
-  if (result.supported === false) {
-    return {
+  const normalized = readManifest(parsed, options);
+  if (normalized.supported === false) {
+    const result = {
       manifest: createEmptyManifest(),
       ok: false,
       path,
       revision,
-      error: `manifest schemaVersion ${result.foundVersion} is newer than supported ${SCHEMA_VERSION}; refusing to reinterpret it`,
+      error: `manifest schemaVersion ${normalized.foundVersion} is newer than supported ${SCHEMA_VERSION}; refusing to reinterpret it`,
     };
+    if (sig !== undefined) setManifestCache(path, sig, result);
+    return result;
   }
-  return { manifest: result, ok: true, path, revision };
+  const result = { manifest: normalized, ok: true, path, revision };
+  if (sig !== undefined) setManifestCache(path, sig, result);
+  return result;
+}
+
+/**
+ * Zero-copy stat-validated manifest reader for internal read-only host paths.
+ */
+async function loadManifestCached(dshHome) {
+  const path = manifestPath(dshHome);
+  const sig = await statSignature(path);
+  if (sig === null) {
+    manifestCache.delete(path);
+    return { manifest: createEmptyManifest(), ok: true, path, revision: '' };
+  }
+  if (sig !== 'err') {
+    const cached = manifestCache.get(path);
+    if (cached && cached.sig === sig) {
+      return cached.result;
+    }
+    const flightKey = `${path}::${sig}`;
+    const existing = inFlightManifestReads.get(flightKey);
+    if (existing !== undefined) return existing;
+    const promise = readAndNormalizeManifest(path, {}, sig).finally(() => {
+      if (inFlightManifestReads.get(flightKey) === promise) inFlightManifestReads.delete(flightKey);
+    });
+    inFlightManifestReads.set(flightKey, promise);
+    return promise;
+  }
+  return readAndNormalizeManifest(path, {});
+}
+
+async function loadManifest(dshHome, options = {}) {
+  if (options.readFile === undefined && options.knownWorkspaceIds === undefined) {
+    const result = await loadManifestCached(dshHome);
+    return { ...result };
+  }
+  return readAndNormalizeManifest(manifestPath(dshHome), options);
 }
 
 /**
@@ -143,7 +211,12 @@ async function saveManifest(dshHome, value, options = {}) {
   } catch (error) {
     return { ok: false, path, error: String(error?.message ?? error) };
   }
-  return { ok: true, path, manifest: normalized, revision: computeRevision(serialized) };
+  const revision = computeRevision(serialized);
+  if (options.writeFile === undefined && options.rename === undefined) {
+    const sig = await statSignature(path);
+    setManifestCache(path, sig, { manifest: normalized, ok: true, path, revision });
+  }
+  return { ok: true, path, manifest: normalized, revision };
 }
 
 export {
@@ -152,6 +225,7 @@ export {
   MANIFEST_VERSION,
   computeRevision,
   loadManifest,
+  loadManifestCached,
   manifestPath,
   saveManifest,
 };

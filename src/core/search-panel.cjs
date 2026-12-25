@@ -64,7 +64,7 @@ function createSearchPanel({ bridge, ctx, translate }) {
         let skipped = append ? page.skipped : 0;
         const startingCount = items.length;
         do {
-          const batch = await bridge.searchSessions({ ...filters, projectId: filters.projectId || null, after: next }, controller.signal);
+          const batch = await bridge.searchSessions({ ...filters, projectId: filters.projectId || null, after: next, batchSize: 64 }, controller.signal);
           if (controller.signal.aborted) return;
           items = [...items, ...batch.items];
           next = batch.next;

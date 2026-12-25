@@ -6,14 +6,47 @@
  * degrades silently so profiling never blocks `agent/pre-step` or preflight.
  */
 
-import { open, readdir } from 'node:fs/promises';
+import { open, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import folderProfile from '../core/folder-profile.cjs';
 
-const { buildFolderProfile } = folderProfile;
+const { buildFolderProfile, normalizeSummary } = folderProfile;
 
 const MAX_SNIPPET_BYTES = 4096;
+const MAX_PROFILE_CACHE_ENTRIES = 256;
+const profileCache = new Map();
+
+function clearFolderProfileCache() {
+  profileCache.clear();
+}
+
+async function statSig(filePath, includeSize) {
+  try {
+    const info = await stat(filePath, { bigint: true });
+    return includeSize
+      ? `${info.mtimeNs}:${info.size}`
+      : `${info.mtimeNs}:${info.ctimeNs}:${info.ino}`;
+  } catch {
+    return null;
+  }
+}
+
+function applyNoteOverride(baseProfile, note) {
+  const savedNote = typeof note === 'string' ? normalizeSummary(note, 200) : '';
+  if (savedNote.length > 0) {
+    return { ...baseProfile, summary: savedNote, source: 'saved' };
+  }
+  return { ...baseProfile };
+}
+
+function setProfileCache(folderPath, entry) {
+  profileCache.delete(folderPath);
+  while (profileCache.size >= MAX_PROFILE_CACHE_ENTRIES) {
+    profileCache.delete(profileCache.keys().next().value);
+  }
+  profileCache.set(folderPath, entry);
+}
 
 async function readHead(filePath, maxBytes = MAX_SNIPPET_BYTES, openImpl = open) {
   let handle;
@@ -40,11 +73,30 @@ async function scanFolderProfile(folderPath, options = {}) {
 
   const readdirImpl = options.readdir ?? readdir;
   const readSnippet = options.readSnippet ?? (path => readHead(path, MAX_SNIPPET_BYTES, options.open));
+  const useCache = options.readdir === undefined && options.open === undefined && options.readSnippet === undefined;
+
+  let dirSig = null;
+  if (useCache) {
+    dirSig = await statSig(folderPath, false);
+    if (dirSig !== null) {
+      const cached = profileCache.get(folderPath);
+      if (cached && cached.dirSig === dirSig) {
+        const currentSigs = await Promise.all(cached.snippets.map(item => statSig(item.path, true)));
+        const unchanged = currentSigs.every((sig, idx) => sig === cached.snippets[idx].sig);
+        if (unchanged) {
+          profileCache.delete(folderPath);
+          profileCache.set(folderPath, cached);
+          return applyNoteOverride(cached.baseProfile, note);
+        }
+      }
+    }
+  }
 
   let dirents;
   try {
     dirents = await readdirImpl(folderPath, { withFileTypes: true });
   } catch {
+    if (useCache) profileCache.delete(folderPath);
     return buildFolderProfile({ entries: [], note });
   }
 
@@ -65,23 +117,37 @@ async function scanFolderProfile(folderPath, options = {}) {
     else if (lower === 'readme.md' && readmeName === undefined) readmeName = name;
   }
 
-  const [packageJson, pyprojectToml, readme] = await Promise.all([
-    packageJsonName ? readSnippet(join(folderPath, packageJsonName)) : Promise.resolve(undefined),
-    pyprojectName ? readSnippet(join(folderPath, pyprojectName)) : Promise.resolve(undefined),
-    readmeName ? readSnippet(join(folderPath, readmeName)) : Promise.resolve(undefined),
+  const packageJsonPath = packageJsonName ? join(folderPath, packageJsonName) : undefined;
+  const pyprojectPath = pyprojectName ? join(folderPath, pyprojectName) : undefined;
+  const readmePath = readmeName ? join(folderPath, readmeName) : undefined;
+
+  const [packageJson, pyprojectToml, readme, snippetSigs] = await Promise.all([
+    packageJsonPath ? readSnippet(packageJsonPath) : Promise.resolve(undefined),
+    pyprojectPath ? readSnippet(pyprojectPath) : Promise.resolve(undefined),
+    readmePath ? readSnippet(readmePath) : Promise.resolve(undefined),
+    useCache && dirSig !== null
+      ? Promise.all([packageJsonPath, pyprojectPath, readmePath].filter(Boolean).map(async path => ({
+          path,
+          sig: await statSig(path, true),
+        })))
+      : Promise.resolve([]),
   ]);
 
-  return buildFolderProfile({
+  const baseProfile = buildFolderProfile({
     entries,
     packageJson,
     pyprojectToml,
     readme,
-    note,
   });
+  if (useCache && dirSig !== null) {
+    setProfileCache(folderPath, { dirSig, snippets: snippetSigs, baseProfile });
+  }
+  return applyNoteOverride(baseProfile, note);
 }
 
 export {
   MAX_SNIPPET_BYTES,
+  clearFolderProfileCache,
   readHead,
   scanFolderProfile,
 };

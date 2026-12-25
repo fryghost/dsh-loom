@@ -369,10 +369,14 @@ var require_sections = __commonJS({
       const shell = projectionReady === true && (summary.title === void 0 || summary.title === "") && summary.id !== current && summary.running !== true;
       return !delegated && !archived.has(summary.id) && !shell && (!summary.blank || summary.id === current);
     }
-    function currentSessionId(sessionState) {
+    function currentSessionId2(sessionState) {
       const byId = sessionState && sessionState.byId || {};
-      for (const session of Object.values(byId)) {
-        if (((session || {}).retainedBy || {}).mainView > 0) return session.id;
+      for (const key in byId) {
+        if (!Object.prototype.hasOwnProperty.call(byId, key)) continue;
+        const session = byId[key];
+        if (session !== void 0 && session !== null && session.retainedBy !== void 0 && session.retainedBy !== null && session.retainedBy.mainView > 0) {
+          return session.id;
+        }
       }
       return void 0;
     }
@@ -381,7 +385,7 @@ var require_sections = __commonJS({
       const archived = new Set(snapshot && snapshot.archivedSessionIds || []);
       const projections = sessionState && sessionState.projectionsBySession || {};
       const projectionReady = (id) => (projections[id] || {}).state === "ready";
-      const current = currentSessionId(sessionState);
+      const current = currentSessionId2(sessionState);
       const highlighted = panelActive === true ? void 0 : current;
       const workspaces = snapshot && snapshot.items || [];
       const hiddenWs = hiddenWorkspaceIds instanceof Set ? hiddenWorkspaceIds : new Set(hiddenWorkspaceIds || []);
@@ -398,29 +402,67 @@ var require_sections = __commonJS({
       const bindings = sessionBindings && typeof sessionBindings === "object" ? sessionBindings : {};
       const projectIds = new Set((projects || []).map((project) => project.id));
       const pinned = new Set(snapshot && snapshot.pinnedSessionIds || []);
-      const collect = (ids) => {
-        const visible = [...new Set(ids)].map((id) => byId[id]).filter((summary) => summary !== void 0 && sessionVisible(summary, current, archived, projectionReady(summary.id))).sort((left, right) => {
-          const leftPinned = pinned.has(left.id) ? 1 : 0;
-          const rightPinned = pinned.has(right.id) ? 1 : 0;
-          if (leftPinned !== rightPinned) return rightPinned - leftPinned;
-          return (right.updatedAt || 0) - (left.updatedAt || 0);
-        });
-        const blankAt = visible.findIndex((summary) => summary.blank === true);
-        if (blankAt > 0) visible.unshift(...visible.splice(blankAt, 1));
+      const isSummaryVisible = (summary) => sessionVisible(summary, current, archived, projectionReady(summary.id));
+      const collect = (ids, excludeSet) => {
+        const seen = /* @__PURE__ */ new Set();
+        const visible = [];
+        for (let i = 0; i < ids.length; i += 1) {
+          const id = ids[i];
+          if (seen.has(id) || excludeSet !== void 0 && excludeSet.has(id)) continue;
+          seen.add(id);
+          const summary = byId[id];
+          if (summary === void 0 || !isSummaryVisible(summary)) continue;
+          visible.push(summary);
+        }
+        if (visible.length > 1) {
+          visible.sort((left, right) => {
+            const leftPinned = pinned.has(left.id) ? 1 : 0;
+            const rightPinned = pinned.has(right.id) ? 1 : 0;
+            if (leftPinned !== rightPinned) return rightPinned - leftPinned;
+            return (right.updatedAt || 0) - (left.updatedAt || 0);
+          });
+          let blankAt = -1;
+          for (let i = 0; i < visible.length; i += 1) {
+            if (visible[i].blank === true) {
+              blankAt = i;
+              break;
+            }
+          }
+          if (blankAt > 0) {
+            const blankRow = visible[blankAt];
+            for (let i = blankAt; i > 0; i -= 1) visible[i] = visible[i - 1];
+            visible[0] = blankRow;
+          }
+        }
         return visible;
       };
+      const sessionIdsList = sessionState && sessionState.ids || [];
       const idsByCwd = /* @__PURE__ */ new Map();
-      for (const id of sessionState && sessionState.ids || []) {
+      for (let i = 0; i < sessionIdsList.length; i += 1) {
+        const id = sessionIdsList[i];
         const summary = byId[id];
         if (summary === void 0 || typeof summary.cwd !== "string" || summary.cwd === "") continue;
-        const list = idsByCwd.get(summary.cwd) || [];
-        list.push(id);
-        idsByCwd.set(summary.cwd, list);
+        if (!isSummaryVisible(summary)) continue;
+        const list = idsByCwd.get(summary.cwd);
+        if (list !== void 0) list.push(id);
+        else idsByCwd.set(summary.cwd, [id]);
       }
-      const workspaceSessionIds = (workspace) => [
-        ...workspace.sessionIds || [],
-        ...idsByCwd.get(workspace.path) || []
-      ];
+      const pushWorkspaceSessionIds = (workspace, target, filterFn) => {
+        const registered = workspace.sessionIds;
+        if (registered !== void 0) {
+          for (let i = 0; i < registered.length; i += 1) {
+            const id = registered[i];
+            if (filterFn(id)) target.push(id);
+          }
+        }
+        const residents = idsByCwd.get(workspace.path);
+        if (residents !== void 0) {
+          for (let i = 0; i < residents.length; i += 1) {
+            const id = residents[i];
+            if (filterFn(id)) target.push(id);
+          }
+        }
+      };
       const effectiveBindingOf = (id) => {
         const entry = bindings[id];
         if (entry === void 0 || entry === null || typeof entry !== "object") return void 0;
@@ -432,50 +474,69 @@ var require_sections = __commonJS({
       for (const id of Object.keys(bindings)) {
         const target = effectiveBindingOf(id);
         if (typeof target === "string") {
-          const list = boundIdsByProject.get(target) || [];
-          list.push(id);
-          boundIdsByProject.set(target, list);
+          const list = boundIdsByProject.get(target);
+          if (list !== void 0) list.push(id);
+          else boundIdsByProject.set(target, [id]);
         }
       }
       const projectRows = (projects || []).map((project) => {
-        const memberIds = (project.members || []).flatMap((member) => {
-          const workspace = workspaceById.get(member.workspaceId);
-          return workspace === void 0 ? [] : workspaceSessionIds(workspace);
-        }).filter((id) => {
+        const combinedIds = [];
+        const explicitIds = boundIdsByProject.get(project.id);
+        if (explicitIds !== void 0) {
+          for (let i = 0; i < explicitIds.length; i += 1) combinedIds.push(explicitIds[i]);
+        }
+        const members = project.members || [];
+        const allowMemberId = (id) => {
           const bound = effectiveBindingOf(id);
           return bound === void 0 || bound === project.id;
-        });
-        const explicitIds = boundIdsByProject.get(project.id) || [];
+        };
+        for (let i = 0; i < members.length; i += 1) {
+          const workspace = workspaceById.get(members[i].workspaceId);
+          if (workspace !== void 0) pushWorkspaceSessionIds(workspace, combinedIds, allowMemberId);
+        }
         return {
           key: project.id,
           project,
           title: project.title,
-          folders: (project.members || []).length,
+          folders: members.length,
           // Where the row's New chat starts. A declared starting folder only picks a
           // starting point; membership never privileges one folder during discovery.
           startWorkspaceId: projectStartWorkspaceId2(project),
-          sessions: collect([...explicitIds, ...memberIds])
+          sessions: collect(combinedIds)
         };
       });
-      const workspaceRows = workspaces.filter((workspace) => !hiddenWs.has(workspace.workspaceId)).map((workspace) => {
+      const workspaceRows = [];
+      for (let i = 0; i < workspaces.length; i += 1) {
+        const workspace = workspaces[i];
+        if (hiddenWs.has(workspace.workspaceId)) continue;
         const claimedBy = claimsByWorkspaceId.get(workspace.workspaceId) || [];
-        const allIds = workspaceSessionIds(workspace);
-        const ids = claimedBy.length > 0 ? allIds.filter((id) => effectiveBindingOf(id) === null) : allIds.filter((id) => {
-          const bound = effectiveBindingOf(id);
-          return bound === void 0 || bound === null;
-        });
-        return {
+        const ids = [];
+        if (claimedBy.length > 0) {
+          pushWorkspaceSessionIds(workspace, ids, (id) => effectiveBindingOf(id) === null);
+        } else {
+          pushWorkspaceSessionIds(workspace, ids, (id) => {
+            const bound = effectiveBindingOf(id);
+            return bound === void 0 || bound === null;
+          });
+        }
+        workspaceRows.push({
           key: workspace.workspaceId,
           title: workspace.title || workspace.path,
           startWorkspaceId: workspace.workspaceId,
           claimedBy,
           sessions: collect(ids)
-        };
-      });
+        });
+      }
       const attributed = /* @__PURE__ */ new Set();
-      for (const row of projectRows) for (const summary of row.sessions) attributed.add(summary.id);
-      for (const row of workspaceRows) for (const summary of row.sessions) attributed.add(summary.id);
-      const chatSessions = collect(sessionState && sessionState.ids || []).filter((summary) => !attributed.has(summary.id));
+      for (let i = 0; i < projectRows.length; i += 1) {
+        const sessions = projectRows[i].sessions;
+        for (let j = 0; j < sessions.length; j += 1) attributed.add(sessions[j].id);
+      }
+      for (let i = 0; i < workspaceRows.length; i += 1) {
+        const sessions = workspaceRows[i].sessions;
+        for (let j = 0; j < sessions.length; j += 1) attributed.add(sessions[j].id);
+      }
+      const chatSessions = collect(sessionIdsList, attributed);
       return { projectRows, workspaceRows, chatSessions, current, highlighted };
     }
     function deriveRecentSessions2({ projectRows = [], workspaceRows = [], chatSessions = [], snapshot } = {}) {
@@ -656,8 +717,53 @@ var require_sections = __commonJS({
         totalMatchCount: mainItems.length
       };
     }
+    function countVisibleSessions2({ projectRows = [], workspaceRows = [], chatSessions = [] } = {}) {
+      const seen = /* @__PURE__ */ new Set();
+      for (let i = 0; i < projectRows.length; i += 1) {
+        const sessions = projectRows[i].sessions || [];
+        for (let j = 0; j < sessions.length; j += 1) seen.add(sessions[j].id);
+      }
+      for (let i = 0; i < workspaceRows.length; i += 1) {
+        const sessions = workspaceRows[i].sessions || [];
+        for (let j = 0; j < sessions.length; j += 1) seen.add(sessions[j].id);
+      }
+      for (let i = 0; i < chatSessions.length; i += 1) {
+        seen.add(chatSessions[i].id);
+      }
+      return seen.size;
+    }
+    function countProjectTabEntries2({
+      projectRows = [],
+      workspaceRows = [],
+      pinnedIds,
+      currentSessionId: currentId,
+      now = Date.now(),
+      activeDays = 7
+    } = {}) {
+      const pinnedSet = pinnedIds instanceof Set ? pinnedIds : new Set(pinnedIds || []);
+      const activeCutoff = now - activeDays * DAY_MS;
+      let count = projectRows.length;
+      for (let i = 0; i < workspaceRows.length; i += 1) {
+        const row = workspaceRows[i];
+        const sessions = row?.sessions || [];
+        const claimed = Array.isArray(row?.claimedBy) && row.claimedBy.length > 0;
+        if (claimed && sessions.length === 0) continue;
+        let active = false;
+        for (let j = 0; j < sessions.length; j += 1) {
+          const session = sessions[j];
+          if (typeof session?.updatedAt === "number" && Number.isFinite(session.updatedAt) && session.updatedAt >= activeCutoff || pinnedSet.has(session?.id) || session?.running === true || session?.blank === true || currentId !== void 0 && session?.id === currentId) {
+            active = true;
+            break;
+          }
+        }
+        if (active) count += 1;
+      }
+      return count;
+    }
     module2.exports = {
-      currentSessionId,
+      countProjectTabEntries: countProjectTabEntries2,
+      countVisibleSessions: countVisibleSessions2,
+      currentSessionId: currentSessionId2,
       deriveRecentSessions: deriveRecentSessions2,
       deriveSections: deriveSections2,
       partitionProjectTabEntries: partitionProjectTabEntries2,
@@ -732,7 +838,7 @@ var require_search_panel = __commonJS({
             let skipped = append ? page.skipped : 0;
             const startingCount = items.length;
             do {
-              const batch = await bridge.searchSessions({ ...filters, projectId: filters.projectId || null, after: next }, controller.signal);
+              const batch = await bridge.searchSessions({ ...filters, projectId: filters.projectId || null, after: next, batchSize: 64 }, controller.signal);
               if (controller.signal.aborted) return;
               items = [...items, ...batch.items];
               next = batch.next;
@@ -1029,9 +1135,33 @@ var {
   IconSettingsOutlineRegular
 } = require("@deepseek-ai/dsh-client-ui-primitives");
 var h = React.createElement;
+var ICON_ELLIPSIS = h(IconEllipsisOutlineRegular, { size: 16 });
+var ICON_PIN = h(IconChevronUpOutlineRegular, { size: 16 });
+var ICON_EDIT = h(IconEditOutlineRegular, null);
+var ICON_FORK = h(IconBranchOutlineRegular, null);
+var ICON_LAYERS_16 = h(IconLayersOutlineRegular, { size: 16 });
+var ICON_LAYERS_14 = h(IconLayersOutlineRegular, { size: 14 });
+var ICON_FOLDER_14 = h(IconFolderCloseRegular, { size: 14 });
+var ICON_SHARE = h(IconShareOutlineRegular, { size: 16 });
+var ICON_ARCHIVE = h(IconArchiveOutlineRegular, { size: 16 });
+var ICON_LIST_PEN = h(IconListPenOutlineRegular, null);
+var ICON_TRASH = h(IconTrashOutlineRegular, null);
+var ICON_PLUS_16 = h(IconPlusOutlineRegular, { size: 16 });
+var ICON_CHEVRON_DOWN_14 = h(IconChevronDownOutlineRegular, { size: 14 });
+var ICON_CHEVRON_DOWN_11 = h(IconChevronDownOutlineRegular, { size: 11 });
+var ICON_CHEVRON_UP_16 = h(IconChevronUpOutlineRegular, { size: 16 });
+var ICON_SEARCH_14 = h(IconSearchOutlineRegular, { size: 14 });
+var ICON_CLOSE_12 = h(IconCloseOutlineRegular, { size: 12 });
+var ICON_SETTINGS_15 = h(IconSettingsOutlineRegular, { size: 15 });
+var ICON_NEW_CHAT_14 = h(IconNewChatOutlineRegular, { size: 14 });
+var ICON_APPS_ADD_15 = h(IconAppsAddOutlineRegular, { size: 15 });
+var ICON_SLIDERS_OR_SEARCH = h(IconSlidersTwoOutlineRegular ?? IconSearchOutlineRegular, { size: 15 });
 var NS = "dsh-loom";
 var { BRIDGE_CHANNEL, bridgeEndpoint } = require_bridge();
 var {
+  countProjectTabEntries,
+  countVisibleSessions,
+  currentSessionId,
   deriveRecentSessions,
   deriveSections,
   partitionProjectTabEntries,
@@ -2741,7 +2871,7 @@ div:has(> [data-sidebar-scrollport]:not(:has(> nav))) {
    and --dsh-sidebar-row-padding so hover fills align edge-to-edge with DSH's
    native SidebarRoot rows.
    NO BACKTICKS ANYWHERE IN THIS STYLESHEET TEMPLATE LITERAL. */
-.loom-group { display: flex; flex-direction: column; margin-bottom: 2px; }
+.loom-group { display: flex; flex-direction: column; margin-bottom: 2px; contain: layout style; }
 .loom-group-open {
   margin-bottom: 10px;
   padding-bottom: 6px;
@@ -3052,6 +3182,9 @@ div:has(> [data-sidebar-scrollport]:not(:has(> nav))) {
   position: relative;
   display: flex; align-items: center; gap: 6px;
   width: 100%; min-height: 32px; box-sizing: border-box;
+  contain: layout style;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 32px;
   padding-block: 4px;
   padding-inline-start: calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px) + var(--loom-indent, 0px));
   padding-inline-end: calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px));
@@ -3481,11 +3614,45 @@ function createBridge(ctx) {
     report: (event) => call("report", event)
   };
 }
-function report(bridge, event) {
+var REPORT_BATCH_DELAY_MS = 1500;
+var reportQueues = /* @__PURE__ */ new WeakMap();
+function flushReports(bridge) {
+  const state = reportQueues.get(bridge);
+  if (!state || state.events.length === 0) return;
+  const events = state.events.splice(0, state.events.length);
+  if (state.timer !== null) {
+    clearTimeout(state.timer);
+    state.timer = null;
+  }
   try {
-    void bridge.report(event).catch(() => {
+    void bridge.report({ event: "batch", events }).catch(() => {
     });
   } catch {
+  }
+}
+function report(bridge, event) {
+  if (!bridge || typeof bridge.report !== "function") return;
+  if (event && event.ok === false) {
+    try {
+      void bridge.report(event).catch(() => {
+      });
+    } catch {
+    }
+    return;
+  }
+  let state = reportQueues.get(bridge);
+  if (state === void 0) {
+    state = { events: [], timer: null };
+    reportQueues.set(bridge, state);
+  }
+  state.events.push(event);
+  if (typeof setTimeout !== "function") {
+    flushReports(bridge);
+    return;
+  }
+  if (state.timer === null) {
+    state.timer = setTimeout(() => flushReports(bridge), REPORT_BATCH_DELAY_MS);
+    if (typeof state.timer?.unref === "function") state.timer.unref();
   }
 }
 function contribute(ctx, bridge, slot, options, component) {
@@ -4499,15 +4666,16 @@ function sessionTime(summary, t) {
   if (hours < 24) return interpolate(t("hoursAgo"), { count: hours });
   return interpolate(t("daysAgo"), { count: Math.round(hours / 24) });
 }
-function RowMenu({ items, onSelect, label, onOpenChange }) {
-  const [open, setOpen] = React.useState(false);
+function RowMenuActive({ items, getItems, onSelect, label, onOpenChange, initialOpen = false }) {
+  const [open, setOpen] = React.useState(initialOpen);
   React.useEffect(() => {
     if (onOpenChange !== void 0) onOpenChange(open);
   }, [open, onOpenChange]);
+  const resolvedItems = typeof getItems === "function" ? getItems() : items;
   return h(Menu, {
     open,
     onClose: () => setOpen(false),
-    items,
+    items: resolvedItems,
     onSelect: (id) => {
       setOpen(false);
       onSelect(id);
@@ -4522,8 +4690,27 @@ function RowMenu({ items, onSelect, label, onOpenChange }) {
         event.stopPropagation();
         setOpen((value) => !value);
       }
-    }, h(IconEllipsisOutlineRegular, { size: 16 }))
+    }, ICON_ELLIPSIS)
   });
+}
+function RowMenu({ items, getItems, onSelect, label, onOpenChange, lazy = false }) {
+  const [armed, setArmed] = React.useState(!lazy);
+  const [initialOpen, setInitialOpen] = React.useState(false);
+  if (!armed) {
+    return h("button", {
+      type: "button",
+      className: "loom-icon-btn",
+      "aria-label": label,
+      onPointerEnter: () => setArmed(true),
+      onFocus: () => setArmed(true),
+      onClick: (event) => {
+        event.stopPropagation();
+        setInitialOpen(true);
+        setArmed(true);
+      }
+    }, ICON_ELLIPSIS);
+  }
+  return h(RowMenuActive, { items, getItems, onSelect, label, onOpenChange, initialOpen });
 }
 var STORAGE_KEYS = {
   toolsCollapsed: "dsh-loom:tools-collapsed",
@@ -4661,6 +4848,17 @@ function summarizeNoiseDirs(noiseSummary) {
   }
   return { count: 0, bytes: 0, entries: [] };
 }
+function sessionRowPropsEqual(prev, next) {
+  const a = prev.summary;
+  const b = next.summary;
+  if (a !== b) {
+    if (!a || !b) return false;
+    if (a.id !== b.id || a.displayTitle !== b.displayTitle || a.title !== b.title || a.updatedAt !== b.updatedAt || a.running !== b.running || a.blank !== b.blank || a.projectId !== b.projectId) {
+      return false;
+    }
+  }
+  return prev.current === next.current && prev.pinned === next.pinned && prev.subtitle === next.subtitle && prev.tooltipHint === next.tooltipHint && prev.showSilk === next.showSilk && prev.silkColor === next.silkColor && prev.originLabel === next.originLabel && prev.linked === next.linked && prev.softDim === next.softDim && prev.silkFilterTarget === next.silkFilterTarget && Boolean(prev.onGraduate) === Boolean(next.onGraduate) && Boolean(prev.onTogglePin) === Boolean(next.onTogglePin) && Boolean(prev.onAssignProject) === Boolean(next.onAssignProject) && prev.t === next.t;
+}
 var SessionRow = React.memo(function SessionRow2({
   summary,
   current,
@@ -4694,17 +4892,17 @@ var SessionRow = React.memo(function SessionRow2({
   const title = isSandboxFallbackTitle ? t("newChat") : rawTitle || t("untitled");
   const settled = summary.blank !== true;
   const [menuOpen, setMenuOpen] = React.useState(false);
-  const items = [
-    ...onTogglePin ? [{ id: "pin", label: t(pinned ? "unpinSession" : "pinSession"), icon: h(IconChevronUpOutlineRegular, { size: 16 }) }] : [],
-    { id: "rename", label: t("rename"), icon: h(IconEditOutlineRegular, null) },
-    { id: "fork", label: t("fork"), icon: h(IconBranchOutlineRegular, null) },
-    ...onAssignProject ? [{ id: "assign", label: t("assignProject"), icon: h(IconLayersOutlineRegular, { size: 16 }) }] : [],
-    ...onGraduate ? [{ id: "graduate", label: t("graduate"), icon: h(IconLayersOutlineRegular, { size: 16 }) }] : [],
+  const getItems = () => [
+    ...onTogglePin ? [{ id: "pin", label: t(pinned ? "unpinSession" : "pinSession"), icon: ICON_PIN }] : [],
+    { id: "rename", label: t("rename"), icon: ICON_EDIT },
+    { id: "fork", label: t("fork"), icon: ICON_FORK },
+    ...onAssignProject ? [{ id: "assign", label: t("assignProject"), icon: ICON_LAYERS_16 }] : [],
+    ...onGraduate ? [{ id: "graduate", label: t("graduate"), icon: ICON_LAYERS_16 }] : [],
     // "Move to another folder" is a COPY plus an archive, never a rewrite:
     // DSH stores a session's directory in an immutable header. The dialog
     // states that before anything happens — see `MigrateModal`.
-    { id: "migrate", label: t("migrate"), icon: h(IconShareOutlineRegular, { size: 16 }) },
-    { id: "archive", label: t("archive"), icon: h(IconArchiveOutlineRegular, { size: 16 }) }
+    { id: "migrate", label: t("migrate"), icon: ICON_SHARE },
+    { id: "archive", label: t("archive"), icon: ICON_ARCHIVE }
   ];
   const handleOpen = () => {
     if (onOpen) onOpen(summary.id);
@@ -4776,8 +4974,9 @@ var SessionRow = React.memo(function SessionRow2({
         h("span", { className: "loom-origin-pill-label" }, originLabel)
       ),
       h(RowMenu, {
+        lazy: true,
         label: t("sessionActions"),
-        items,
+        getItems,
         onOpenChange: setMenuOpen,
         onSelect: (id) => {
           if (id === "pin" && onTogglePin) onTogglePin(summary.id, pinned);
@@ -4791,7 +4990,7 @@ var SessionRow = React.memo(function SessionRow2({
       })
     )
   );
-});
+}, sessionRowPropsEqual);
 var LoomGroup = React.memo(function LoomGroup2({
   row,
   kind = "workspace",
@@ -4832,13 +5031,13 @@ var LoomGroup = React.memo(function LoomGroup2({
   const [menuOpen, setMenuOpen] = React.useState(false);
   const [historyOpen, setHistoryOpen] = React.useState(false);
   const [historyShowAll, setHistoryShowAll] = React.useState(false);
-  const GroupIcon = kind === "project" ? IconLayersOutlineRegular : IconFolderCloseRegular;
+  const GroupIconNode = kind === "project" ? ICON_LAYERS_14 : ICON_FOLDER_14;
   const effectiveMenu = menu !== void 0 ? menu : kind === "project" ? {
     label: t("projectActions"),
     items: [
-      { id: "preflight", label: t("preflight"), icon: h(IconListPenOutlineRegular, null) },
-      { id: "edit", label: t("edit"), icon: h(IconEditOutlineRegular, null) },
-      { id: "delete", label: t("delete"), icon: h(IconTrashOutlineRegular, null), danger: true }
+      { id: "preflight", label: t("preflight"), icon: ICON_LIST_PEN },
+      { id: "edit", label: t("edit"), icon: ICON_EDIT },
+      { id: "delete", label: t("delete"), icon: ICON_TRASH, danger: true }
     ],
     onSelect: (id) => {
       if (id === "preflight" && onPreflightProject) onPreflightProject(row.project);
@@ -4848,9 +5047,9 @@ var LoomGroup = React.memo(function LoomGroup2({
   } : {
     label: t("workspaceActions"),
     items: [
-      { id: "convert", label: t("convertToProject"), icon: h(IconLayersOutlineRegular, { size: 16 }) },
-      { id: "rename", label: t("renameWorkspace"), icon: h(IconEditOutlineRegular, null) },
-      { id: "delete", label: t("deleteWorkspace"), icon: h(IconTrashOutlineRegular, null), danger: true }
+      { id: "convert", label: t("convertToProject"), icon: ICON_LAYERS_16 },
+      { id: "rename", label: t("renameWorkspace"), icon: ICON_EDIT },
+      { id: "delete", label: t("deleteWorkspace"), icon: ICON_TRASH, danger: true }
     ],
     onSelect: (id) => {
       if (id === "convert" && onConvertWorkspace) onConvertWorkspace(row);
@@ -4930,11 +5129,11 @@ var LoomGroup = React.memo(function LoomGroup2({
         h("span", {
           className: kind === "project" ? "loom-group-glyph loom-group-glyph-project" : "loom-group-glyph",
           "aria-hidden": "true"
-        }, h(GroupIcon, { size: 14 })),
+        }, GroupIconNode),
         h("span", {
           className: open ? "loom-group-chevron" : "loom-group-chevron loom-twisty-collapsed",
           "aria-hidden": "true"
-        }, h(IconChevronDownOutlineRegular, { size: 14 }))
+        }, ICON_CHEVRON_DOWN_14)
       ),
       h("span", { className: "loom-group-name" }, row.title),
       standaloneTag && h("span", { className: "loom-standalone-badge" }, t("standaloneBadge")),
@@ -4957,7 +5156,7 @@ var LoomGroup = React.memo(function LoomGroup2({
             event.stopPropagation();
             handleNew();
           }
-        }, h(IconPlusOutlineRegular, { size: 16 }))
+        }, ICON_PLUS_16)
       )
     ),
     open && h(
@@ -4988,7 +5187,7 @@ var LoomGroup = React.memo(function LoomGroup2({
             h("span", {
               className: showHistory ? "loom-bucket-chevron" : "loom-bucket-chevron loom-bucket-chevron-closed",
               "aria-hidden": "true"
-            }, h(IconChevronDownOutlineRegular, { size: 11 }))
+            }, ICON_CHEVRON_DOWN_11)
           ),
           showHistory && h(
             "div",
@@ -5153,7 +5352,7 @@ function createToolsCollapseAction(ctx, actionsRef) {
       "aria-expanded": !collapsed,
       "aria-label": label,
       onClick: toggle
-    }, h(IconAppsAddOutlineRegular, { size: 15 }));
+    }, ICON_APPS_ADD_15);
     const primaryNode = actionsRef !== void 0 ? h(
       "button",
       {
@@ -5174,7 +5373,7 @@ function createToolsCollapseAction(ctx, actionsRef) {
       h(
         "span",
         { className: "loom-new-chat-cta-icon", "aria-hidden": "true" },
-        h(IconNewChatOutlineRegular, { size: 14 })
+        ICON_NEW_CHAT_14
       ),
       h("span", { className: "loom-new-chat-cta-label" }, t("newChat"))
     ) : children;
@@ -5187,7 +5386,75 @@ function createToolsCollapseAction(ctx, actionsRef) {
   };
 }
 var VALID_TABS = /* @__PURE__ */ new Set(["recent", "projects", "chats"]);
-function LoomSidebar({
+var RECENT_INITIAL_LIMIT = 24;
+var CHATS_INITIAL_LIMIT = 30;
+var LIST_PAGE_STEP = 40;
+function stabilizeSet(prevRef, nextSet) {
+  const prev = prevRef.current;
+  if (prev && prev.size === nextSet.size) {
+    let same = true;
+    for (const value of nextSet) {
+      if (!prev.has(value)) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return prev;
+  }
+  prevRef.current = nextSet;
+  return nextSet;
+}
+function sameSessionsArray(prev, next) {
+  if (prev === next) return true;
+  if (!prev || !next || prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i += 1) {
+    if (prev[i] !== next[i]) return false;
+  }
+  return true;
+}
+function sameStringsArray(prev, next) {
+  if (prev === next) return true;
+  if (!prev || !next || prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i += 1) {
+    if (prev[i] !== next[i]) return false;
+  }
+  return true;
+}
+function stabilizeDerivedSections(prevRef, next) {
+  const prev = prevRef.current;
+  if (!prev) {
+    prevRef.current = next;
+    return next;
+  }
+  const prevProjByKey = new Map(prev.projectRows.map((row) => [row.key, row]));
+  const projectRows = next.projectRows.map((row) => {
+    const old = prevProjByKey.get(row.key);
+    if (old && old.project === row.project && old.title === row.title && old.folders === row.folders && old.startWorkspaceId === row.startWorkspaceId && sameSessionsArray(old.sessions, row.sessions)) {
+      return old;
+    }
+    return row;
+  });
+  const prevWsByKey = new Map(prev.workspaceRows.map((row) => [row.key, row]));
+  const workspaceRows = next.workspaceRows.map((row) => {
+    const old = prevWsByKey.get(row.key);
+    if (old && old.title === row.title && old.startWorkspaceId === row.startWorkspaceId && sameStringsArray(old.claimedBy, row.claimedBy) && sameSessionsArray(old.sessions, row.sessions)) {
+      return old;
+    }
+    return row;
+  });
+  const chatSessions = sameSessionsArray(prev.chatSessions, next.chatSessions) ? prev.chatSessions : next.chatSessions;
+  const unchanged = projectRows.length === prev.projectRows.length && projectRows.every((row, i) => row === prev.projectRows[i]) && workspaceRows.length === prev.workspaceRows.length && workspaceRows.every((row, i) => row === prev.workspaceRows[i]) && chatSessions === prev.chatSessions && prev.current === next.current && prev.highlighted === next.highlighted;
+  const stabilized = unchanged ? prev : {
+    projectRows,
+    workspaceRows,
+    chatSessions,
+    current: next.current,
+    highlighted: next.highlighted
+  };
+  prevRef.current = stabilized;
+  return stabilized;
+}
+var LoomSidebar = React.memo(function LoomSidebar2({
   projects,
   snapshot,
   sessionState,
@@ -5243,15 +5510,20 @@ function LoomSidebar({
   const [bannerDismissed, setBannerDismissed] = React.useState(
     () => readStorage(STORAGE_KEYS.organizeBannerDismissed, "false") === "true"
   );
-  const [recentExpanded, setRecentExpanded] = React.useState(false);
+  const [recentLimit, setRecentLimit] = React.useState(RECENT_INITIAL_LIMIT);
+  const [chatsLimit, setChatsLimit] = React.useState(CHATS_INITIAL_LIMIT);
   const [recentFilter, setRecentFilter] = React.useState("all");
   const [recentPinnedOnly, setRecentPinnedOnly] = React.useState(false);
   const [manageOpen, setManageOpen] = React.useState(false);
   const [hoveredRecentProject, setHoveredRecentProject] = React.useState(null);
   const [highlightedProjectKey, setHighlightedProjectKey] = React.useState(null);
+  const derivedPrevRef = React.useRef(null);
+  const pinnedPrevRef = React.useRef(null);
   const setActiveTab = React.useCallback((tab) => {
     setActiveTabState(tab);
     setManageOpen(false);
+    setRecentLimit(RECENT_INITIAL_LIMIT);
+    setChatsLimit(CHATS_INITIAL_LIMIT);
     writeStorage(STORAGE_KEYS.activeTab, tab);
   }, []);
   React.useEffect(() => {
@@ -5280,7 +5552,10 @@ function LoomSidebar({
     return () => clearTimeout(timer);
   }, [jumpRequest, setActiveTab]);
   const derived = React.useMemo(
-    () => deriveSections({ projects, snapshot, sessionState, sessionBindings, panelActive, hiddenWorkspaceIds }),
+    () => stabilizeDerivedSections(
+      derivedPrevRef,
+      deriveSections({ projects, snapshot, sessionState, sessionBindings, panelActive, hiddenWorkspaceIds })
+    ),
     [projects, snapshot, sessionState, sessionBindings, panelActive, hiddenWorkspaceIds]
   );
   React.useEffect(() => {
@@ -5314,8 +5589,8 @@ function LoomSidebar({
     };
   }, [actionsRef, activeTab, derived, sessionBindings, hiddenWorkspaceIds, onStartSession, onNewChat, setActiveTab]);
   const pinnedIds = React.useMemo(
-    () => new Set(snapshot && snapshot.pinnedSessionIds || []),
-    [snapshot]
+    () => stabilizeSet(pinnedPrevRef, new Set(snapshot && snapshot.pinnedSessionIds || [])),
+    [snapshot?.pinnedSessionIds]
   );
   const workspaceTitleByPath = React.useMemo(() => {
     const map = /* @__PURE__ */ new Map();
@@ -5325,35 +5600,60 @@ function LoomSidebar({
       }
     }
     return map;
-  }, [snapshot]);
+  }, [snapshot?.items]);
+  const needle = query.trim().toLowerCase();
+  const searched = needle !== "";
   const projectTabView = React.useMemo(
-    () => partitionProjectTabEntries({
+    () => activeTab === "projects" || searched ? partitionProjectTabEntries({
       projectRows: derived.projectRows,
       workspaceRows: derived.workspaceRows,
       pinnedIds,
       currentSessionId: derived.current,
       query
+    }) : null,
+    [activeTab, searched, derived.projectRows, derived.workspaceRows, pinnedIds, derived.current, query]
+  );
+  const projectsTabCount = React.useMemo(
+    () => projectTabView ? searched ? projectTabView.totalMatchCount : projectTabView.visibleCount : countProjectTabEntries({
+      projectRows: derived.projectRows,
+      workspaceRows: derived.workspaceRows,
+      pinnedIds,
+      currentSessionId: derived.current
     }),
-    [derived.projectRows, derived.workspaceRows, pinnedIds, derived.current, query]
+    [projectTabView, searched, derived.projectRows, derived.workspaceRows, pinnedIds, derived.current]
   );
   const unclaimedWorkspaces = React.useMemo(
     () => derived.workspaceRows.filter((row) => !Array.isArray(row.claimedBy) || row.claimedBy.length === 0),
     [derived.workspaceRows]
   );
   const allRecentSessions = React.useMemo(
-    () => deriveRecentSessions({
+    () => activeTab === "recent" || searched ? deriveRecentSessions({
       projectRows: derived.projectRows,
       workspaceRows: derived.workspaceRows,
       chatSessions: derived.chatSessions,
       snapshot
-    }),
-    [derived.projectRows, derived.workspaceRows, derived.chatSessions, snapshot]
+    }) : null,
+    [activeTab, searched, derived.projectRows, derived.workspaceRows, derived.chatSessions, snapshot]
   );
-  const needle = query.trim().toLowerCase();
-  const keep = (summary) => needle === "" || String(summary.displayTitle ?? "").toLowerCase().includes(needle);
-  const recentSessions = allRecentSessions.filter((summary) => needle === "" || String(summary.displayTitle ?? "").toLowerCase().includes(needle) || String(summary.projectTitle ?? "").toLowerCase().includes(needle) || String(summary.workspaceTitle ?? "").toLowerCase().includes(needle));
-  const chatSessions = derived.chatSessions.filter(keep);
-  const searched = needle !== "";
+  const recentTabBaseCount = React.useMemo(
+    () => allRecentSessions ? allRecentSessions.length : countVisibleSessions(derived),
+    [allRecentSessions, derived]
+  );
+  const recentSessions = React.useMemo(
+    () => {
+      if (!allRecentSessions) return [];
+      if (needle === "") return allRecentSessions;
+      return allRecentSessions.filter((summary) => String(summary.displayTitle ?? "").toLowerCase().includes(needle) || String(summary.projectTitle ?? "").toLowerCase().includes(needle) || String(summary.workspaceTitle ?? "").toLowerCase().includes(needle));
+    },
+    [allRecentSessions, needle]
+  );
+  const chatSessions = React.useMemo(
+    () => {
+      if (needle === "") return derived.chatSessions;
+      return derived.chatSessions.filter((summary) => String(summary.displayTitle ?? "").toLowerCase().includes(needle));
+    },
+    [derived.chatSessions, needle]
+  );
   const toggleCollapse = React.useCallback((key) => setCollapsed((current) => {
     const next = new Set(current);
     if (next.has(key)) next.delete(key);
@@ -5370,6 +5670,7 @@ function LoomSidebar({
   }), []);
   const handleSilkFilter = React.useCallback((target) => {
     setRecentFilter((prev) => prev === target ? "all" : target);
+    setRecentLimit(RECENT_INITIAL_LIMIT);
   }, []);
   const recentProjectPills = React.useMemo(() => {
     const seen = /* @__PURE__ */ new Map();
@@ -5401,13 +5702,29 @@ function LoomSidebar({
     if (recentPinnedOnly) list = list.filter((s) => s.pinned === true);
     return list;
   }, [recentSessions, effectiveRecentFilter, recentPinnedOnly]);
+  const recentShown = React.useMemo(
+    () => searched ? filteredRecentSessions : filteredRecentSessions.slice(0, recentLimit),
+    [searched, filteredRecentSessions, recentLimit]
+  );
+  const recentWeftGroups = React.useMemo(
+    () => activeTab === "recent" ? groupSessionsByWeft(recentShown) : [],
+    [activeTab, recentShown]
+  );
+  const chatShown = React.useMemo(
+    () => searched ? chatSessions : chatSessions.slice(0, chatsLimit),
+    [searched, chatSessions, chatsLimit]
+  );
+  const chatWeftGroups = React.useMemo(
+    () => activeTab === "chats" ? groupSessionsByWeft(chatShown) : [],
+    [activeTab, chatShown]
+  );
   const activeFilterProjectRow = React.useMemo(() => {
     if (effectiveRecentFilter === "all" || effectiveRecentFilter === "__other__") return null;
     return derived.projectRows.find((row) => row.project.id === effectiveRecentFilter) ?? null;
   }, [derived.projectRows, effectiveRecentFilter]);
   const collapsibleGroupKeys = React.useMemo(
-    () => projectTabView.mainItems.filter((item) => item.row.sessions.length > 0).map((item) => item.row.key),
-    [projectTabView.mainItems]
+    () => projectTabView ? projectTabView.mainItems.filter((item) => item.row.sessions.length > 0).map((item) => item.row.key) : [],
+    [projectTabView]
   );
   const anyGroupExpanded = collapsibleGroupKeys.some((key) => !collapsed.has(key));
   const toggleCollapseAll = React.useCallback(() => {
@@ -5424,11 +5741,15 @@ function LoomSidebar({
   }, [collapsibleGroupKeys]);
   const hasRecentFilters = effectiveRecentFilter !== "all" || recentPinnedOnly || searched;
   const tabs = [
-    { id: "recent", label: t("sectionRecent"), count: filteredRecentSessions.length },
+    {
+      id: "recent",
+      label: t("sectionRecent"),
+      count: activeTab === "recent" || searched ? filteredRecentSessions.length : recentTabBaseCount
+    },
     {
       id: "projects",
       label: t("sectionProjects"),
-      count: searched ? projectTabView.totalMatchCount : projectTabView.visibleCount
+      count: projectsTabCount
     },
     { id: "chats", label: t("sectionChats"), count: chatSessions.length }
   ];
@@ -5576,10 +5897,8 @@ function LoomSidebar({
       if (recentSessions.length === 0) {
         return h("div", { className: "loom-empty-section" }, t("recentEmpty"));
       }
-      const RECENT_PREVIEW = 24;
-      const shown = recentExpanded || searched || effectiveRecentFilter !== "all" ? filteredRecentSessions : filteredRecentSessions.slice(0, RECENT_PREVIEW);
-      const hidden = searched || effectiveRecentFilter !== "all" ? 0 : Math.max(0, filteredRecentSessions.length - RECENT_PREVIEW);
-      const weftGroups = groupSessionsByWeft(shown);
+      const hidden = searched ? 0 : Math.max(0, filteredRecentSessions.length - recentLimit);
+      const canCollapseRecent = !searched && filteredRecentSessions.length > RECENT_INITIAL_LIMIT && hidden === 0;
       const showFilters = recentProjectPills.projects.length > 0;
       const hoverActive = effectiveRecentFilter === "all" && hoveredRecentProject !== null;
       return h(
@@ -5591,7 +5910,10 @@ function LoomSidebar({
           h("button", {
             type: "button",
             className: effectiveRecentFilter === "all" ? "loom-silk-pill loom-silk-pill-active" : "loom-silk-pill",
-            onClick: () => setRecentFilter("all")
+            onClick: () => {
+              setRecentFilter("all");
+              setRecentLimit(RECENT_INITIAL_LIMIT);
+            }
           }, t("filterAll")),
           ...recentProjectPills.projects.map((pill) => {
             const active = effectiveRecentFilter === pill.id;
@@ -5607,7 +5929,10 @@ function LoomSidebar({
                   active ? "loom-silk-pill-active" : "",
                   echo ? "loom-silk-pill-echo" : ""
                 ].filter(Boolean).join(" "),
-                onClick: () => setRecentFilter((prev) => prev === pill.id ? "all" : pill.id)
+                onClick: () => {
+                  setRecentFilter((prev) => prev === pill.id ? "all" : pill.id);
+                  setRecentLimit(RECENT_INITIAL_LIMIT);
+                }
               },
               h("span", { className: "loom-silk-dot", "aria-hidden": "true" }),
               h("span", null, pill.title)
@@ -5616,11 +5941,14 @@ function LoomSidebar({
           recentProjectPills.hasStandalone && h("button", {
             type: "button",
             className: effectiveRecentFilter === "__other__" ? "loom-silk-pill loom-silk-pill-active" : "loom-silk-pill",
-            onClick: () => setRecentFilter((prev) => prev === "__other__" ? "all" : "__other__")
+            onClick: () => {
+              setRecentFilter((prev) => prev === "__other__" ? "all" : "__other__");
+              setRecentLimit(RECENT_INITIAL_LIMIT);
+            }
           }, t("filterOther"))
         ),
         recentPinnedOnly && h("div", { className: "loom-pinned-banner" }, t("pinnedOnlyActive")),
-        ...weftGroups.map((group) => h(
+        ...recentWeftGroups.map((group) => h(
           React.Fragment,
           { key: group.key },
           h("div", { className: "loom-weft-divider" }, t(group.labelKey)),
@@ -5658,17 +5986,19 @@ function LoomSidebar({
             });
           })
         )),
-        hidden > 0 && h("button", {
+        (hidden > 0 || canCollapseRecent) && h("button", {
           type: "button",
           className: "loom-more",
-          onClick: () => setRecentExpanded((prev) => !prev)
-        }, recentExpanded ? t("showLess") : interpolate(t("showMore"), { count: hidden }))
+          onClick: () => setRecentLimit((prev) => hidden > 0 ? prev + LIST_PAGE_STEP : RECENT_INITIAL_LIMIT)
+        }, hidden > 0 ? interpolate(t("showMore"), { count: hidden }) : t("showLess"))
       );
     }
     if (activeTab === "projects") {
       const showOrganizeBanner = !searched && manifestReady && projects.length === 0 && unclaimedWorkspaces.length > 0 && !bannerDismissed;
-      const hasMain = projectTabView.mainItems.length > 0;
-      const hasInactive = !searched && projectTabView.inactiveWorkspaces.length > 0;
+      const mainItems = projectTabView?.mainItems ?? [];
+      const inactiveWorkspaces = projectTabView?.inactiveWorkspaces ?? [];
+      const hasMain = mainItems.length > 0;
+      const hasInactive = !searched && inactiveWorkspaces.length > 0;
       if (!hasMain && !hasInactive) {
         return h("div", { className: "loom-empty-section" }, t("noMatchingProjectsOrFolders"));
       }
@@ -5704,7 +6034,7 @@ function LoomSidebar({
             }, t("organizeBannerDismiss"))
           )
         ),
-        ...projectTabView.mainItems.map(renderEntry),
+        ...mainItems.map(renderEntry),
         hasInactive && h(
           React.Fragment,
           null,
@@ -5716,13 +6046,13 @@ function LoomSidebar({
               "aria-expanded": inactiveOpen,
               onClick: () => setInactiveOpen((prev) => !prev)
             },
-            h("span", null, `${t("inactiveFolders")} \xB7 ${projectTabView.inactiveWorkspaces.length}`),
+            h("span", null, `${t("inactiveFolders")} \xB7 ${inactiveWorkspaces.length}`),
             h("span", {
               className: inactiveOpen ? "loom-bucket-chevron" : "loom-bucket-chevron loom-bucket-chevron-closed",
               "aria-hidden": "true"
-            }, h(IconChevronDownOutlineRegular, { size: 11 }))
+            }, ICON_CHEVRON_DOWN_11)
           ),
-          inactiveOpen && projectTabView.inactiveWorkspaces.map(renderEntry)
+          inactiveOpen && inactiveWorkspaces.map(renderEntry)
         )
       );
     }
@@ -5740,7 +6070,8 @@ function LoomSidebar({
         }, t("changeChatStorageShort"))
       );
     }
-    const chatWeftGroups = groupSessionsByWeft(chatSessions);
+    const chatHidden = searched ? 0 : Math.max(0, chatSessions.length - chatsLimit);
+    const canCollapseChats = !searched && chatSessions.length > CHATS_INITIAL_LIMIT && chatHidden === 0;
     return h(
       "div",
       { className: "loom-children-flat" },
@@ -5763,7 +6094,12 @@ function LoomSidebar({
           onAssignProject,
           t
         }))
-      ))
+      )),
+      (chatHidden > 0 || canCollapseChats) && h("button", {
+        type: "button",
+        className: "loom-more",
+        onClick: () => setChatsLimit((prev) => chatHidden > 0 ? prev + LIST_PAGE_STEP : CHATS_INITIAL_LIMIT)
+      }, chatHidden > 0 ? interpolate(t("showMore"), { count: chatHidden }) : t("showLess"))
     );
   };
   const advSearchButton = onAdvancedSearch && h("button", {
@@ -5772,7 +6108,7 @@ function LoomSidebar({
     disabled: !manifestReady,
     "aria-label": searchEntryLabel,
     onClick: () => onAdvancedSearch(query, derived.projectRows.filter((row) => row.sessions.some((session) => session.id === derived.current)).map((row) => row.project.id))
-  }, h(IconSlidersTwoOutlineRegular ?? IconSearchOutlineRegular, { size: 15 }));
+  }, ICON_SLIDERS_OR_SEARCH);
   const manageButton = h("button", {
     type: "button",
     className: "loom-tile-btn loom-manage-btn",
@@ -5786,7 +6122,7 @@ function LoomSidebar({
   }, h(
     "span",
     { className: "loom-gear-icon", "aria-hidden": "true" },
-    h(IconSettingsOutlineRegular, { size: 15 })
+    ICON_SETTINGS_15
   ));
   return h(
     "div",
@@ -5800,14 +6136,18 @@ function LoomSidebar({
         h(
           "div",
           { className: "loom-search" },
-          h("span", { className: "loom-search-icon" }, h(IconSearchOutlineRegular, { size: 14 })),
+          h("span", { className: "loom-search-icon" }, ICON_SEARCH_14),
           h("input", {
             type: "search",
             className: "loom-search-input",
             value: query,
             placeholder: t("searchPlaceholder"),
             "aria-label": t("searchPlaceholder"),
-            onChange: (event) => setQuery(event.target.value),
+            onChange: (event) => {
+              setQuery(event.target.value);
+              setRecentLimit(RECENT_INITIAL_LIMIT);
+              setChatsLimit(CHATS_INITIAL_LIMIT);
+            },
             onKeyDown: (event) => {
               if (event.key === "Escape") setQuery("");
             }
@@ -5817,7 +6157,7 @@ function LoomSidebar({
             className: "loom-search-clear",
             "aria-label": t("clearSearch"),
             onClick: () => setQuery("")
-          }, h(IconCloseOutlineRegular, { size: 12 }))
+          }, ICON_CLOSE_12)
         ),
         advSearchButton && (Tooltip ? h(Tooltip, { label: searchEntryLabel, delayMs: 300, side: "bottom" }, advSearchButton) : advSearchButton)
       ),
@@ -5865,7 +6205,7 @@ function LoomSidebar({
       ref: bindScrollerRef
     }, renderActiveContent())
   );
-}
+});
 function QuickOrganizeModal({
   workspaces = [],
   projects = [],
@@ -7147,6 +7487,7 @@ function LoomSidebarHost({ bridge, ctx, search, actionsRef, loomStore }) {
     const snapshotRef = React.useRef(snapshot);
     snapshotRef.current = snapshot;
     const sessionState = useSessions((state) => state);
+    const sidebarSessionState = React.useDeferredValue(sessionState);
     const sessionStateRef = React.useRef(sessionState);
     sessionStateRef.current = sessionState;
     const sessionsPending = sessionState?.phase === "pending";
@@ -7165,8 +7506,10 @@ function LoomSidebarHost({ bridge, ctx, search, actionsRef, loomStore }) {
       }
       const retry = setTimeout(() => {
         void refreshSessions();
-      }, 3e3);
+      }, 1500);
       const slow = setTimeout(() => setSessionsSlow(true), 8e3);
+      if (typeof retry?.unref === "function") retry.unref();
+      if (typeof slow?.unref === "function") slow.unref();
       return () => {
         clearTimeout(retry);
         clearTimeout(slow);
@@ -7218,6 +7561,8 @@ function LoomSidebarHost({ bridge, ctx, search, actionsRef, loomStore }) {
     const pendingSandboxRef = React.useRef(null);
     const healedWsIdsRef = React.useRef(/* @__PURE__ */ new Set());
     const sandboxWorkspaceIdsRef = React.useRef(/* @__PURE__ */ new Set());
+    const sandboxWorkspaceIdsPrevRef = React.useRef(null);
+    const cleanupTimerRef = React.useRef(null);
     const refreshBindings = React.useCallback(async () => {
       try {
         const value = await bridge2.getBindings();
@@ -7278,7 +7623,7 @@ function LoomSidebarHost({ bridge, ctx, search, actionsRef, loomStore }) {
     const refreshSandboxes = React.useCallback(async () => {
       try {
         if (typeof bridge2.listChatSandboxes !== "function") return sandboxInfoRef.current;
-        const value = await bridge2.listChatSandboxes({});
+        const value = await bridge2.listChatSandboxes({ includeStats: false });
         if (value && typeof value === "object") {
           const next = {
             loaded: true,
@@ -7306,25 +7651,54 @@ function LoomSidebarHost({ bridge, ctx, search, actionsRef, loomStore }) {
       }
     }, [ctx2]);
     const reload = React.useCallback(async () => {
-      try {
-        const value = await bridge2.getManifest();
+      const [manifestRes, bindingsRes, sandboxesRes] = await Promise.allSettled([
+        bridge2.getManifest(),
+        typeof bridge2.getBindings === "function" ? bridge2.getBindings() : Promise.resolve(void 0),
+        typeof bridge2.listChatSandboxes === "function" ? bridge2.listChatSandboxes({ includeStats: false }) : Promise.resolve(void 0)
+      ]);
+      if (manifestRes.status === "fulfilled") {
+        const value = manifestRes.value;
         manifestRef.current = value.manifest;
         revisionRef.current = typeof value.revision === "string" ? value.revision : void 0;
         setManifest(value.manifest);
         setError(value.ok === false ? String(value.error ?? "") : "");
-      } catch (cause) {
-        setError(cause.message);
+      } else {
+        setError(manifestRes.reason?.message ?? String(manifestRes.reason));
       }
-      void refreshBindings();
-      void refreshSandboxes();
-      if (typeof bridge2.cleanupChatSandboxes === "function") {
-        void bridge2.cleanupChatSandboxes({ mode: "empty" }).then((res) => deleteBackingWorkspaces(res?.deletedWorkspaceIds)).catch(() => {
-        });
+      if (bindingsRes.status === "fulfilled" && bindingsRes.value) {
+        const next = typeof bindingsRes.value.bindings === "object" && bindingsRes.value.bindings !== null ? bindingsRes.value.bindings : {};
+        bindingsRef.current = next;
+        setBindings(next);
       }
-    }, [bridge2, deleteBackingWorkspaces, refreshBindings, refreshSandboxes]);
+      if (sandboxesRes.status === "fulfilled" && sandboxesRes.value && typeof sandboxesRes.value === "object") {
+        const value = sandboxesRes.value;
+        const next = {
+          loaded: true,
+          ...value,
+          workspaceIds: Array.isArray(value.workspaceIds) ? value.workspaceIds : [],
+          sandboxes: Array.isArray(value.sandboxes) ? value.sandboxes : []
+        };
+        sandboxInfoRef.current = next;
+        setSandboxInfo(next);
+      }
+    }, [bridge2]);
     React.useEffect(() => {
       void reload();
-    }, [reload]);
+      if (typeof bridge2.cleanupChatSandboxes === "function" && typeof setTimeout === "function") {
+        cleanupTimerRef.current = setTimeout(() => {
+          cleanupTimerRef.current = null;
+          void bridge2.cleanupChatSandboxes({ mode: "empty" }).then((res) => deleteBackingWorkspaces(res?.deletedWorkspaceIds)).catch(() => {
+          });
+        }, 4e3);
+        if (typeof cleanupTimerRef.current?.unref === "function") cleanupTimerRef.current.unref();
+      }
+      return () => {
+        if (cleanupTimerRef.current !== null) {
+          clearTimeout(cleanupTimerRef.current);
+          cleanupTimerRef.current = null;
+        }
+      };
+    }, [reload, bridge2, deleteBackingWorkspaces]);
     const put = React.useCallback(async (patch) => {
       try {
         const current = manifestRef.current ?? {};
@@ -7417,8 +7791,8 @@ function LoomSidebarHost({ bridge, ctx, search, actionsRef, loomStore }) {
           }
         }
       }
-      return set;
-    }, [sandboxInfo, snapshot, chatsCwd]);
+      return stabilizeSet(sandboxWorkspaceIdsPrevRef, set);
+    }, [sandboxInfo, snapshot?.items, chatsCwd]);
     const visibleWorkspaces = React.useMemo(
       () => (snapshot?.items ?? []).filter((item) => !sandboxWorkspaceIds.has(item?.workspaceId)),
       [snapshot, sandboxWorkspaceIds]
@@ -7550,8 +7924,12 @@ function LoomSidebarHost({ bridge, ctx, search, actionsRef, loomStore }) {
             path: alloc.path,
             ...backingWsId ? { workspaceId: backingWsId } : {}
           });
-          void refreshBindings();
-          void refreshSandboxes();
+          const nextBindings = {
+            ...bindingsRef.current,
+            [sessionId]: { projectId: null, boundAt: Date.now() }
+          };
+          bindingsRef.current = nextBindings;
+          setBindings(nextBindings);
           return forHeroPick ? backingWsId : { sessionId, workspaceId: backingWsId };
         } catch (innerError) {
           if (backingWsId) deleteBackingWorkspaces([backingWsId]);
@@ -7640,9 +8018,15 @@ function LoomSidebarHost({ bridge, ctx, search, actionsRef, loomStore }) {
         sandboxWorkspaceIds,
         workspaces: snapshot?.items ?? []
       });
-      const byId = sessionState?.byId ?? {};
-      const current = Object.values(byId).find((item) => (item?.retainedBy?.mainView ?? 0) > 0);
-      const currentId = current?.id;
+    }, [projects, bindings, sandboxInfo, sandboxWorkspaceIds, snapshot?.items, loomStore]);
+    React.useEffect(() => {
+      const hasPendingBind = pendingBindRef.current !== null;
+      const hasPendingSandbox = pendingSandboxRef.current !== null;
+      const currentId = currentSessionId(sessionState);
+      const current = currentId ? sessionState?.byId?.[currentId] : void 0;
+      if (!hasPendingBind && !hasPendingSandbox && (!current || current.blank !== true)) {
+        return;
+      }
       const allWorkspaces = snapshot?.items ?? [];
       const now = Date.now();
       const sessionInWorkspace = (ws) => Boolean(
@@ -7694,8 +8078,12 @@ function LoomSidebarHost({ bridge, ctx, search, actionsRef, loomStore }) {
               path: pendingSandbox.path,
               workspaceId: pendingSandbox.workspaceId
             }).then(() => {
-              void refreshBindings();
-              void refreshSandboxes();
+              const nextBindings = {
+                ...bindingsRef.current,
+                [currentId]: { projectId: null, boundAt: Date.now() }
+              };
+              bindingsRef.current = nextBindings;
+              setBindings(nextBindings);
             }).catch(() => {
             });
           }
@@ -7715,7 +8103,7 @@ function LoomSidebarHost({ bridge, ctx, search, actionsRef, loomStore }) {
           });
         }
       }
-    }, [projects, bindings, sandboxInfo, sandboxWorkspaceIds, snapshot, sessionState, loomStore, bridge2, ctx2, refreshBindings, refreshSandboxes, setSessionBinding, t]);
+    }, [sandboxWorkspaceIds, snapshot?.items, sessionState, loomStore, bridge2, ctx2, setSessionBinding, t]);
     const handleOpenSession = React.useCallback((sessionId) => {
       const navigation = ctx2.get("uiWorkspace");
       if (navigation !== void 0) navigation.openSession(sessionId);
@@ -7728,8 +8116,14 @@ function LoomSidebarHost({ bridge, ctx, search, actionsRef, loomStore }) {
           try {
             const sessionId = await navigation.connectWorkspace(workspaceId);
             if (typeof sessionId === "string" && sessionId.length > 0) {
-              await setSessionBinding(sessionId, projectId);
+              const nextBindings = {
+                ...bindingsRef.current,
+                [sessionId]: { projectId, boundAt: Date.now() }
+              };
+              bindingsRef.current = nextBindings;
+              setBindings(nextBindings);
               navigation.openSession(sessionId);
+              void setSessionBinding(sessionId, projectId);
             }
           } catch {
             navigation.startSession(workspaceId);
@@ -7739,6 +8133,10 @@ function LoomSidebarHost({ bridge, ctx, search, actionsRef, loomStore }) {
       }
       navigation.startSession(workspaceId);
     }, [ctx2, setSessionBinding]);
+    const handleAdvancedSearch = React.useMemo(
+      () => search ? (query, currentProjects) => search.open(query, manifestRef.current?.projects ?? [], currentProjects) : void 0,
+      [search]
+    );
     const handleNewProject = React.useCallback(() => setEditing({}), []);
     const handleEditProject = React.useCallback((project) => setEditing(project), []);
     const handleConvertWorkspace = React.useCallback((row) => setEditing({
@@ -7850,7 +8248,7 @@ function LoomSidebarHost({ bridge, ctx, search, actionsRef, loomStore }) {
         projects,
         manifestReady: manifest !== void 0,
         snapshot,
-        sessionState,
+        sessionState: sidebarSessionState,
         sessionBindings: bindings,
         panelActive,
         bindScrollerRef,
@@ -7859,7 +8257,7 @@ function LoomSidebarHost({ bridge, ctx, search, actionsRef, loomStore }) {
         loomStore,
         hiddenWorkspaceIds: sandboxWorkspaceIds,
         t,
-        onAdvancedSearch: search && ((query, currentProjects) => search.open(query, projects, currentProjects)),
+        onAdvancedSearch: handleAdvancedSearch,
         searchEntryLabel: t("advancedSearch"),
         // Open through the navigation face, NOT `ctx.sessions.open` directly.
         onOpenSession: handleOpenSession,
@@ -8357,6 +8755,14 @@ function createLoomClientStore() {
     getState: () => state,
     setState: (patch) => {
       if (!patch || typeof patch !== "object") return;
+      let changed = false;
+      for (const key of Object.keys(patch)) {
+        if (!Object.is(state[key], patch[key])) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return;
       state = { ...state, ...patch };
       for (const listener of listeners) listener();
     },
@@ -8390,6 +8796,7 @@ async function ensureChatBackingTitle({
   const usedTitles = new Set(list.map((ws) => ws?.title).filter((title) => typeof title === "string" && title.length > 0));
   const occupiers = list.filter((ws) => ws && ws.workspaceId !== targetWorkspaceId && ws.title === chatTitle);
   let desiredTitle = chatTitle;
+  const renameTasks = [];
   for (const ws of occupiers) {
     const base = folderBaseName(ws.path);
     const isSandbox = Boolean(sandboxWorkspaceIds?.has(ws.workspaceId)) || SANDBOX_DIR_PATTERN.test(base);
@@ -8406,9 +8813,10 @@ async function ensureChatBackingTitle({
       counter += 1;
     }
     usedTitles.add(archivalTitle);
-    await Promise.resolve(ctx.workspaces.rename(ws.workspaceId, archivalTitle)).catch(() => {
-    });
+    renameTasks.push(Promise.resolve(ctx.workspaces.rename(ws.workspaceId, archivalTitle)).catch(() => {
+    }));
   }
+  if (renameTasks.length > 0) await Promise.all(renameTasks);
   const targetWs = list.find((ws) => ws?.workspaceId === targetWorkspaceId);
   if (targetWs?.title !== desiredTitle) {
     await Promise.resolve(ctx.workspaces.rename(targetWorkspaceId, desiredTitle)).catch(() => {

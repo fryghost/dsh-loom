@@ -3,15 +3,18 @@ import manifestCore from '../core/manifest.cjs';
 
 const { normalizeComparablePath } = manifestCore;
 const BATCH_SIZE = 16;
+const MAX_BATCH_SIZE = 128;
 const MATCH_LIMIT = 8;
-const READ_CONCURRENCY = 4;
+const READ_CONCURRENCY = 16;
 const CATALOG_TTL = 120_000;
 const TEXT_BUDGET = 12_000_000;
+const TITLE_CACHE_LIMIT = 2000;
 const SCOPES = new Set(['all', 'mine', 'assistant', 'title']);
 
 export function createSessionSearchCache() {
   const catalogs = new Map();
   const transcripts = new Map();
+  const titles = new Map();
   let characters = 0;
   return {
     getCatalog(id) {
@@ -23,6 +26,21 @@ export function createSessionSearchCache() {
       const id = randomUUID();
       catalogs.set(id, { records, expires: Date.now() + CATALOG_TTL });
       return id;
+    },
+    getTitle(id) {
+      const entry = titles.get(id);
+      if (entry) {
+        titles.delete(id);
+        titles.set(id, entry);
+      }
+      return entry;
+    },
+    saveTitle(id, identity, revision, title, titleTime) {
+      titles.delete(id);
+      while (titles.size >= TITLE_CACHE_LIMIT) {
+        titles.delete(titles.keys().next().value);
+      }
+      titles.set(id, { identity, revision, title, titleTime });
     },
     getTranscript(id) {
       const entry = transcripts.get(id);
@@ -120,11 +138,34 @@ function matchSession({ title, titleTime, messages }, scope, pattern) {
 }
 
 async function searchHistory({ queryService, persistence, sessions, cache, signal }, id, scope, pattern) {
-  const cached = persistence && sessions && cache?.getTranscript(id);
-  if (cached && cached.identity === persistence.identity && !sessions.get(id)) {
-    const stored = await persistence.stat(id, { signal });
-    if (stored?.revision === cached.revision && !sessions.get(id)) {
-      return matchSession(cached.transcript, scope, pattern);
+  if (scope === 'title') {
+    const liveSession = sessions?.get?.(id);
+    if (liveSession && typeof liveSession.title === 'string' && liveSession.title.length > 0) {
+      return matchSession({ title: liveSession.title, titleTime: liveSession.updatedAt, messages: [] }, scope, pattern);
+    }
+    if (persistence && sessions && !liveSession) {
+      const cachedTitle = cache?.getTitle?.(id);
+      const cachedTranscript = cachedTitle ? undefined : cache?.getTranscript(id);
+      const cached = cachedTitle ?? (cachedTranscript ? {
+        identity: cachedTranscript.identity,
+        revision: cachedTranscript.revision,
+        title: cachedTranscript.transcript.title,
+        titleTime: cachedTranscript.transcript.titleTime,
+      } : undefined);
+      if (cached && cached.identity === persistence.identity) {
+        const stored = await persistence.stat(id, { signal });
+        if (stored?.revision === cached.revision && !sessions.get(id)) {
+          return matchSession({ title: cached.title, titleTime: cached.titleTime, messages: [] }, scope, pattern);
+        }
+      }
+    }
+  } else {
+    const cached = persistence && sessions && cache?.getTranscript(id);
+    if (cached && cached.identity === persistence.identity && !sessions.get(id)) {
+      const stored = await persistence.stat(id, { signal });
+      if (stored?.revision === cached.revision && !sessions.get(id)) {
+        return matchSession(cached.transcript, scope, pattern);
+      }
     }
   }
   if (typeof queryService.observeSession !== 'function') {
@@ -134,8 +175,11 @@ async function searchHistory({ queryService, persistence, sessions, cache, signa
   const observation = await queryService.observeSession(id, { projectionMode: 'none', signal });
   try {
     const transcript = extractTranscript(observation.events, scope !== 'title');
-    if (scope !== 'title' && persistence && observation.source === 'prepared' && observation.revision !== undefined) {
-      cache?.saveTranscript(id, persistence.identity, observation.revision, transcript);
+    if (persistence && observation.source === 'prepared' && observation.revision !== undefined) {
+      cache?.saveTitle?.(id, persistence.identity, observation.revision, transcript.title, transcript.titleTime);
+      if (scope !== 'title') {
+        cache?.saveTranscript(id, persistence.identity, observation.revision, transcript);
+      }
     }
     return matchSession(transcript, scope, pattern);
   } finally {
@@ -145,8 +189,12 @@ async function searchHistory({ queryService, persistence, sessions, cache, signa
 
 export async function searchSessionPage(environment, request) {
   const { queryService, projects, paths, archivedIds, cache, sessionBindings = {}, signal } = environment;
-  const { text, scope, projectId, after } = request ?? {};
+  const { text, scope, projectId, after, batchSize } = request ?? {};
+  const effectiveBatchSize = batchSize === undefined
+    ? BATCH_SIZE
+    : (Number.isSafeInteger(batchSize) ? Math.max(1, Math.min(MAX_BATCH_SIZE, batchSize)) : null);
   if (typeof text !== 'string' || !text.trim() || text.length > 256 || !SCOPES.has(scope)
+    || effectiveBatchSize === null
     || (projectId != null && typeof projectId !== 'string')
     || (after != null && !(Number.isSafeInteger(after.createdAt) && typeof after.id === 'string'
       && (after.catalogId === undefined || typeof after.catalogId === 'string')))) {
@@ -199,7 +247,7 @@ export async function searchSessionPage(environment, request) {
   const pattern = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu');
   const items = [];
   let skipped = 0;
-  const batch = records.slice(0, BATCH_SIZE);
+  const batch = records.slice(0, effectiveBatchSize);
   for (let offset = 0; offset < batch.length; offset += READ_CONCURRENCY) {
     const group = batch.slice(offset, offset + READ_CONCURRENCY);
     const matches = await Promise.allSettled(group.map(({ header }) =>

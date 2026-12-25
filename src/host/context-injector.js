@@ -34,6 +34,16 @@ const { INSTRUCTION_MODE_INLINE, ROLE_READONLY, ROLE_WRITABLE, normalizeComparab
 
 /** Safety cap for hashing/reading a single instruction file on disk (2 MB). */
 const MAX_READ_BYTES = 2 * 1024 * 1024;
+const MAX_INSTRUCTION_CACHE = 256;
+const instructionCache = new Map();
+
+function setInstructionCache(filePath, entry) {
+  instructionCache.delete(filePath);
+  while (instructionCache.size >= MAX_INSTRUCTION_CACHE) {
+    instructionCache.delete(instructionCache.keys().next().value);
+  }
+  instructionCache.set(filePath, entry);
+}
 
 function createContextUserMessage(text, digest) {
   return Object.freeze({
@@ -115,9 +125,10 @@ async function safeRealpath(path, realpathImpl = realpath) {
  * Any single stat/read failure is skipped cleanly so pre-step never crashes.
  */
 async function gatherRuntimeInstructions(matchedProjects, instructionMode, deps = {}) {
-  const statImpl = deps.stat ?? stat;
+  const useCache = deps.stat === undefined && deps.readText === undefined;
+  const statImpl = deps.stat ?? (filePath => stat(filePath, { bigint: true }));
   const readText = deps.readText ?? (async filePath => await readFile(filePath, { encoding: 'utf8' }));
-  const results = [];
+  const tasks = [];
 
   let globalMemberIndex = 0;
   for (const entry of matchedProjects) {
@@ -144,49 +155,74 @@ async function gatherRuntimeInstructions(matchedProjects, instructionMode, deps 
     for (const candidate of candidates) {
       const meta = memberMeta.get(candidate.workspaceId);
       if (meta === undefined) continue;
-      let info;
-      try {
-        info = await statImpl(candidate.path);
-      } catch {
-        continue;
-      }
-      if (!info || (typeof info.isFile === 'function' && !info.isFile())) continue;
+      tasks.push({ candidate, meta });
+    }
+  }
 
-      let contentHash;
-      let content;
-      if (info.size <= MAX_READ_BYTES) {
+  const settled = await Promise.all(tasks.map(async ({ candidate, meta }) => {
+    let info;
+    try {
+      info = await statImpl(candidate.path);
+    } catch {
+      if (useCache) instructionCache.delete(candidate.path);
+      return undefined;
+    }
+    if (!info || (typeof info.isFile === 'function' && !info.isFile())) {
+      if (useCache) instructionCache.delete(candidate.path);
+      return undefined;
+    }
+
+    const size = Number(info.size);
+    let contentHash;
+    let content;
+    if (size <= MAX_READ_BYTES) {
+      const sig = useCache ? `${info.mtimeNs}:${info.size}` : undefined;
+      const cached = useCache ? instructionCache.get(candidate.path) : undefined;
+      if (cached && cached.sig === sig
+        && (instructionMode !== INSTRUCTION_MODE_INLINE || cached.content !== undefined)) {
+        contentHash = cached.contentHash;
+        if (instructionMode === INSTRUCTION_MODE_INLINE) content = cached.content;
+      } else {
         try {
           const raw = await readText(candidate.path);
           if (typeof raw === 'string') {
             contentHash = createHash('sha256').update(raw.trim(), 'utf8').digest('hex');
+            if (useCache) {
+              setInstructionCache(candidate.path, {
+                sig,
+                contentHash,
+                content: instructionMode === INSTRUCTION_MODE_INLINE ? raw : undefined,
+              });
+            }
             if (instructionMode === INSTRUCTION_MODE_INLINE) {
               content = raw;
             }
           }
         } catch {
           // Unreadable file is skipped rather than failing the whole step.
-          continue;
+          if (useCache) instructionCache.delete(candidate.path);
+          return undefined;
         }
       }
-
-      results.push({
-        workspaceId: candidate.workspaceId,
-        memberName: meta.memberName,
-        memberPath: meta.memberPath,
-        memberCanonicalPath: meta.memberCanonicalPath,
-        role: meta.role,
-        memberIndex: meta.memberIndex,
-        path: candidate.path,
-        fileName: candidate.fileName,
-        bytes: info.size,
-        exists: true,
-        contentHash,
-        ...content === undefined ? {} : { content },
-      });
     }
-  }
 
-  return results;
+    return {
+      workspaceId: candidate.workspaceId,
+      memberName: meta.memberName,
+      memberPath: meta.memberPath,
+      memberCanonicalPath: meta.memberCanonicalPath,
+      role: meta.role,
+      memberIndex: meta.memberIndex,
+      path: candidate.path,
+      fileName: candidate.fileName,
+      bytes: size,
+      exists: true,
+      contentHash,
+      ...content === undefined ? {} : { content },
+    };
+  }));
+
+  return settled.filter(Boolean);
 }
 
 /**
@@ -344,7 +380,12 @@ function createProjectContextMiddleware(deps) {
         return decision;
       }
 
-      const located = await deps.getProjectsForPath(cwd);
+      const [located, sandboxInfo] = await Promise.all([
+        deps.getProjectsForPath(cwd),
+        typeof deps.getSandboxInfo === 'function'
+          ? deps.getSandboxInfo(agent, cwd)
+          : Promise.resolve({}),
+      ]);
       if (!located || !Array.isArray(located.projects) || located.projects.length === 0) {
         return decision;
       }
@@ -356,9 +397,6 @@ function createProjectContextMiddleware(deps) {
       }
 
       const canonicalCwd = await safeRealpath(cwd, realpathImpl);
-      const sandboxInfo = typeof deps.getSandboxInfo === 'function'
-        ? await deps.getSandboxInfo(agent, cwd)
-        : {};
       const sandboxMode = sandboxInfo?.sandboxMode ?? 'unknown';
       const configuredRoots = Array.isArray(sandboxInfo?.additionalWritableRoots)
         ? sandboxInfo.additionalWritableRoots
@@ -378,11 +416,13 @@ function createProjectContextMiddleware(deps) {
       const additionalWritableRoots = [...configuredRoots, ...grantedSiblings];
 
       const instructionMode = resolveEffectiveInstructionMode(matchedProjects);
-      const instructions = await gatherRuntimeInstructions(matchedProjects, instructionMode, deps);
-      const profilesByKey = await gatherFolderProfiles(matchedProjects, deps);
-      const graduationNote = (sessionId !== undefined && typeof deps.getGraduationNote === 'function')
-        ? await deps.getGraduationNote(sessionId)
-        : undefined;
+      const [instructions, profilesByKey, graduationNote] = await Promise.all([
+        gatherRuntimeInstructions(matchedProjects, instructionMode, deps),
+        gatherFolderProfiles(matchedProjects, deps),
+        sessionId !== undefined && typeof deps.getGraduationNote === 'function'
+          ? deps.getGraduationNote(sessionId)
+          : Promise.resolve(undefined),
+      ]);
 
       const built = buildProjectContext({
         cwd,

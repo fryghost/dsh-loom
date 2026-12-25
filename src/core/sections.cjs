@@ -144,8 +144,14 @@ function sessionVisible(summary, current, archived, projectionReady) {
  */
 function currentSessionId(sessionState) {
   const byId = (sessionState && sessionState.byId) || {};
-  for (const session of Object.values(byId)) {
-    if ((((session || {}).retainedBy) || {}).mainView > 0) return session.id;
+  for (const key in byId) {
+    if (!Object.prototype.hasOwnProperty.call(byId, key)) continue;
+    const session = byId[key];
+    if (session !== undefined && session !== null
+      && session.retainedBy !== undefined && session.retainedBy !== null
+      && session.retainedBy.mainView > 0) {
+      return session.id;
+    }
   }
   return undefined;
 }
@@ -215,48 +221,88 @@ function deriveSections({ projects, snapshot, sessionState, sessionBindings, pan
   const projectIds = new Set((projects || []).map(project => project.id));
   const pinned = new Set((snapshot && snapshot.pinnedSessionIds) || []);
 
+  const isSummaryVisible = summary => (
+    sessionVisible(summary, current, archived, projectionReady(summary.id))
+  );
+
   /**
    * Resolve ids to visible summaries, newest first (provisional blank at top,
    * then pinned sessions, then remaining sessions by `updatedAt` desc).
    *
    * Deduped because two members of one project may legitimately list the same
-   * session, and a project must show it once.
+   * session, and a project must show it once. Optional `excludeSet` skips
+   * already-attributed ids before sorting.
    */
-  const collect = ids => {
-    const visible = [...new Set(ids)]
-      .map(id => byId[id])
-      .filter(summary => summary !== undefined && sessionVisible(summary, current, archived, projectionReady(summary.id)))
-      .sort((left, right) => {
+  const collect = (ids, excludeSet) => {
+    const seen = new Set();
+    const visible = [];
+    for (let i = 0; i < ids.length; i += 1) {
+      const id = ids[i];
+      if (seen.has(id) || (excludeSet !== undefined && excludeSet.has(id))) continue;
+      seen.add(id);
+      const summary = byId[id];
+      if (summary === undefined || !isSummaryVisible(summary)) continue;
+      visible.push(summary);
+    }
+    if (visible.length > 1) {
+      visible.sort((left, right) => {
         const leftPinned = pinned.has(left.id) ? 1 : 0;
         const rightPinned = pinned.has(right.id) ? 1 : 0;
         if (leftPinned !== rightPinned) return rightPinned - leftPinned;
         return (right.updatedAt || 0) - (left.updatedAt || 0);
       });
-    // The provisional New Session row sits at the top of its group, mirroring
-    // `pinCurrentBlank` in the shipped browser: it is where the next message
-    // goes, not where the newest history is.
-    const blankAt = visible.findIndex(summary => summary.blank === true);
-    if (blankAt > 0) visible.unshift(...visible.splice(blankAt, 1));
+      // The provisional New Session row sits at the top of its group, mirroring
+      // `pinCurrentBlank` in the shipped browser: it is where the next message
+      // goes, not where the newest history is.
+      let blankAt = -1;
+      for (let i = 0; i < visible.length; i += 1) {
+        if (visible[i].blank === true) {
+          blankAt = i;
+          break;
+        }
+      }
+      if (blankAt > 0) {
+        const blankRow = visible[blankAt];
+        for (let i = blankAt; i > 0; i -= 1) visible[i] = visible[i - 1];
+        visible[0] = blankRow;
+      }
+    }
     return visible;
   };
 
   /**
    * Sessions that LIVE in a workspace directory, whether or not it registered them.
+   * Pre-filtered to visible summaries so downstream grouping skips hidden rows.
    */
+  const sessionIdsList = (sessionState && sessionState.ids) || [];
   const idsByCwd = new Map();
-  for (const id of (sessionState && sessionState.ids) || []) {
+  for (let i = 0; i < sessionIdsList.length; i += 1) {
+    const id = sessionIdsList[i];
     const summary = byId[id];
     if (summary === undefined || typeof summary.cwd !== 'string' || summary.cwd === '') continue;
-    const list = idsByCwd.get(summary.cwd) || [];
-    list.push(id);
-    idsByCwd.set(summary.cwd, list);
+    if (!isSummaryVisible(summary)) continue;
+    const list = idsByCwd.get(summary.cwd);
+    if (list !== undefined) list.push(id);
+    else idsByCwd.set(summary.cwd, [id]);
   }
 
-  /** The full id set of one workspace: its registrations plus its residents. */
-  const workspaceSessionIds = workspace => [
-    ...(workspace.sessionIds || []),
-    ...(idsByCwd.get(workspace.path) || []),
-  ];
+  /** Append a workspace's registrations and visible residents into `target`. */
+  const pushWorkspaceSessionIds = (workspace, target, filterFn) => {
+    const registered = workspace.sessionIds;
+    if (registered !== undefined) {
+      for (let i = 0; i < registered.length; i += 1) {
+        const id = registered[i];
+        if (filterFn(id)) target.push(id);
+      }
+    }
+    const residents = idsByCwd.get(workspace.path);
+    if (residents !== undefined) {
+      for (let i = 0; i < residents.length; i += 1) {
+        const id = residents[i];
+        if (filterFn(id)) target.push(id);
+      }
+    }
+  };
 
   /**
    * Effective binding for a session:
@@ -278,33 +324,37 @@ function deriveSections({ projects, snapshot, sessionState, sessionBindings, pan
   for (const id of Object.keys(bindings)) {
     const target = effectiveBindingOf(id);
     if (typeof target === 'string') {
-      const list = boundIdsByProject.get(target) || [];
-      list.push(id);
-      boundIdsByProject.set(target, list);
+      const list = boundIdsByProject.get(target);
+      if (list !== undefined) list.push(id);
+      else boundIdsByProject.set(target, [id]);
     }
   }
 
   const projectRows = (projects || []).map(project => {
-    const memberIds = (project.members || [])
-      .flatMap(member => {
-        const workspace = workspaceById.get(member.workspaceId);
-        return workspace === undefined ? [] : workspaceSessionIds(workspace);
-      })
-      .filter(id => {
-        const bound = effectiveBindingOf(id);
-        // Bound to another project or explicitly standalone -> exclude here.
-        return bound === undefined || bound === project.id;
-      });
-    const explicitIds = boundIdsByProject.get(project.id) || [];
+    const combinedIds = [];
+    const explicitIds = boundIdsByProject.get(project.id);
+    if (explicitIds !== undefined) {
+      for (let i = 0; i < explicitIds.length; i += 1) combinedIds.push(explicitIds[i]);
+    }
+    const members = project.members || [];
+    const allowMemberId = id => {
+      const bound = effectiveBindingOf(id);
+      // Bound to another project or explicitly standalone -> exclude here.
+      return bound === undefined || bound === project.id;
+    };
+    for (let i = 0; i < members.length; i += 1) {
+      const workspace = workspaceById.get(members[i].workspaceId);
+      if (workspace !== undefined) pushWorkspaceSessionIds(workspace, combinedIds, allowMemberId);
+    }
     return {
       key: project.id,
       project,
       title: project.title,
-      folders: (project.members || []).length,
+      folders: members.length,
       // Where the row's New chat starts. A declared starting folder only picks a
       // starting point; membership never privileges one folder during discovery.
       startWorkspaceId: projectStartWorkspaceId(project),
-      sessions: collect([...explicitIds, ...memberIds]),
+      sessions: collect(combinedIds),
     };
   });
 
@@ -312,33 +362,41 @@ function deriveSections({ projects, snapshot, sessionState, sessionBindings, pan
   // sessions to its claiming project(s), EXCEPT sessions explicitly bound as
   // standalone (`projectId: null`), which remain visible right under their
   // workspace row.
-  const workspaceRows = workspaces
-    .filter(workspace => !hiddenWs.has(workspace.workspaceId))
-    .map(workspace => {
+  const workspaceRows = [];
+  for (let i = 0; i < workspaces.length; i += 1) {
+    const workspace = workspaces[i];
+    if (hiddenWs.has(workspace.workspaceId)) continue;
     const claimedBy = claimsByWorkspaceId.get(workspace.workspaceId) || [];
-    const allIds = workspaceSessionIds(workspace);
-    const ids = claimedBy.length > 0
-      ? allIds.filter(id => effectiveBindingOf(id) === null)
-      : allIds.filter(id => {
+    const ids = [];
+    if (claimedBy.length > 0) {
+      pushWorkspaceSessionIds(workspace, ids, id => effectiveBindingOf(id) === null);
+    } else {
+      pushWorkspaceSessionIds(workspace, ids, id => {
         const bound = effectiveBindingOf(id);
         return bound === undefined || bound === null;
       });
-    return {
+    }
+    workspaceRows.push({
       key: workspace.workspaceId,
       title: workspace.title || workspace.path,
       startWorkspaceId: workspace.workspaceId,
       claimedBy,
       sessions: collect(ids),
-    };
-  });
+    });
+  }
 
-  // Whatever no grouping claimed.
+  // Whatever no grouping claimed — exclude attributed ids before sorting.
   const attributed = new Set();
-  for (const row of projectRows) for (const summary of row.sessions) attributed.add(summary.id);
-  for (const row of workspaceRows) for (const summary of row.sessions) attributed.add(summary.id);
+  for (let i = 0; i < projectRows.length; i += 1) {
+    const sessions = projectRows[i].sessions;
+    for (let j = 0; j < sessions.length; j += 1) attributed.add(sessions[j].id);
+  }
+  for (let i = 0; i < workspaceRows.length; i += 1) {
+    const sessions = workspaceRows[i].sessions;
+    for (let j = 0; j < sessions.length; j += 1) attributed.add(sessions[j].id);
+  }
 
-  const chatSessions = collect((sessionState && sessionState.ids) || [])
-    .filter(summary => !attributed.has(summary.id));
+  const chatSessions = collect(sessionIdsList, attributed);
 
   return { projectRows, workspaceRows, chatSessions, current, highlighted };
 }
@@ -571,7 +629,58 @@ function partitionProjectTabEntries({
   };
 }
 
+function countVisibleSessions({ projectRows = [], workspaceRows = [], chatSessions = [] } = {}) {
+  const seen = new Set();
+  for (let i = 0; i < projectRows.length; i += 1) {
+    const sessions = projectRows[i].sessions || [];
+    for (let j = 0; j < sessions.length; j += 1) seen.add(sessions[j].id);
+  }
+  for (let i = 0; i < workspaceRows.length; i += 1) {
+    const sessions = workspaceRows[i].sessions || [];
+    for (let j = 0; j < sessions.length; j += 1) seen.add(sessions[j].id);
+  }
+  for (let i = 0; i < chatSessions.length; i += 1) {
+    seen.add(chatSessions[i].id);
+  }
+  return seen.size;
+}
+
+function countProjectTabEntries({
+  projectRows = [],
+  workspaceRows = [],
+  pinnedIds,
+  currentSessionId: currentId,
+  now = Date.now(),
+  activeDays = 7,
+} = {}) {
+  const pinnedSet = pinnedIds instanceof Set ? pinnedIds : new Set(pinnedIds || []);
+  const activeCutoff = now - activeDays * DAY_MS;
+  let count = projectRows.length;
+  for (let i = 0; i < workspaceRows.length; i += 1) {
+    const row = workspaceRows[i];
+    const sessions = row?.sessions || [];
+    const claimed = Array.isArray(row?.claimedBy) && row.claimedBy.length > 0;
+    if (claimed && sessions.length === 0) continue;
+    let active = false;
+    for (let j = 0; j < sessions.length; j += 1) {
+      const session = sessions[j];
+      if ((typeof session?.updatedAt === 'number' && Number.isFinite(session.updatedAt) && session.updatedAt >= activeCutoff)
+        || pinnedSet.has(session?.id)
+        || session?.running === true
+        || session?.blank === true
+        || (currentId !== undefined && session?.id === currentId)) {
+        active = true;
+        break;
+      }
+    }
+    if (active) count += 1;
+  }
+  return count;
+}
+
 module.exports = {
+  countProjectTabEntries,
+  countVisibleSessions,
   currentSessionId,
   deriveRecentSessions,
   deriveSections,

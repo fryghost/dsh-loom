@@ -25,13 +25,15 @@ import {
   attachSandboxSession,
   defaultSandboxesPath,
   loadSandboxes,
+  loadSandboxesCached,
   registerPendingSandbox,
   removeSandbox,
+  removeSandboxesBatch,
   setGraduationNote,
   updateSandbox,
   upsertSandbox,
 } from './chat-sandbox-store.js';
-import { loadManifest, saveManifest } from './manifest-store.js';
+import { loadManifest, loadManifestCached, saveManifest } from './manifest-store.js';
 import { defaultBindingsPath, setBinding } from './session-bindings-store.js';
 
 const {
@@ -66,9 +68,27 @@ const DEFAULT_FS = Object.freeze({
 
 const PENDING_GC_GRACE_MS = 30_000;
 const MAX_SCAN_FILES = 2000;
+const MAX_CACHE_FILES = 4000;
 const MAX_GRADUATION_FILES = 500;
 const MAX_NOISE_SCAN_FILES = 10_000;
 const MAX_SCAN_DEPTH = 16;
+
+async function runBounded(items, concurrency, worker) {
+  const list = Array.isArray(items) ? items : [...items];
+  if (list.length === 0) return [];
+  const results = new Array(list.length);
+  const limit = Math.max(1, Math.min(concurrency, list.length));
+  let nextIndex = 0;
+  await Promise.all(Array.from({ length: limit }, async () => {
+    for (;;) {
+      const index = nextIndex;
+      if (index >= list.length) return;
+      nextIndex += 1;
+      results[index] = await worker(list[index], index);
+    }
+  }));
+  return results;
+}
 
 function isMissingError(error) {
   return error?.code === 'ENOENT' || error?.code === 'ENOTDIR';
@@ -338,6 +358,7 @@ async function measureDirBounded(dirPath, fsOps, maxFiles = MAX_NOISE_SCAN_FILES
 
 async function scanDirectoryStats(dirPath, {
   maxFiles = MAX_SCAN_FILES,
+  maxCacheFiles = MAX_CACHE_FILES,
   maxDepth = MAX_SCAN_DEPTH,
   collectNoiseSummary = false,
   fsOps = DEFAULT_FS,
@@ -366,6 +387,7 @@ async function scanDirectoryStats(dirPath, {
   let fileCount = 0;
   let bytes = 0;
   let cacheBytes = 0;
+  let cacheScanned = 0;
   let updatedAt = 0;
   let truncated = false;
   const files = [];
@@ -382,6 +404,7 @@ async function scanDirectoryStats(dirPath, {
         continue;
       }
     }
+    const toStat = [];
     for (const entry of entries) {
       const abs = join(current.abs, entry.name);
       const rel = current.rel ? `${current.rel}/${entry.name}` : entry.name;
@@ -400,6 +423,10 @@ async function scanDirectoryStats(dirPath, {
           continue;
         }
         const childInCache = current.inCache || CACHE_SKIP_DIR_NAMES.has(entry.name);
+        if (childInCache && cacheScanned >= maxCacheFiles) {
+          truncated = true;
+          continue;
+        }
         if (current.depth < maxDepth) {
           stack.push({ abs, rel, depth: current.depth + 1, inCache: childInCache });
         }
@@ -407,25 +434,41 @@ async function scanDirectoryStats(dirPath, {
       }
 
       if (!entry.isFile()) continue;
-      if (files.length >= maxFiles && !current.inCache) {
+      if (current.inCache) {
+        if (cacheScanned >= maxCacheFiles) {
+          truncated = true;
+          continue;
+        }
+        cacheScanned += 1;
+      } else if (fileCount + toStat.length >= maxFiles) {
         truncated = true;
         continue;
       }
-      try {
-        const info = await fsOps.lstat(abs);
+      toStat.push({ abs, rel, inCache: current.inCache });
+    }
+
+    if (toStat.length > 0) {
+      const statResults = await runBounded(toStat, 16, async item => {
+        try {
+          return { item, info: await fsOps.lstat(item.abs) };
+        } catch {
+          return undefined;
+        }
+      });
+      for (const result of statResults) {
+        if (!result) continue;
+        const { item, info } = result;
         bytes += info.size;
-        if (current.inCache) cacheBytes += info.size;
+        if (item.inCache) cacheBytes += info.size;
         if (info.mtimeMs > updatedAt) updatedAt = info.mtimeMs;
-        if (!current.inCache) {
+        if (!item.inCache) {
           fileCount += 1;
           files.push({
-            relativePath: rel,
+            relativePath: item.rel,
             size: info.size,
             mtimeMs: info.mtimeMs,
           });
         }
-      } catch {
-        // Ignore transient unreadable file during stats scan.
       }
     }
   }
@@ -609,10 +652,10 @@ async function cleanupChatSandboxesOp({ ctx, dshHome, fsOps = DEFAULT_FS }, payl
     ? new Set((Array.isArray(payload?.sessionIds) ? payload.sessionIds : []).filter(id => typeof id === 'string' && id.length > 0))
     : undefined;
 
-  const loaded = await loadManifest(dshHome);
+  const loaded = fsOps === DEFAULT_FS ? await loadManifestCached(dshHome) : await loadManifest(dshHome);
   const activeRoot = chatsFolderOf(loaded.manifest) ?? defaultScratchRoot(dshHome);
   const sandboxesPath = defaultSandboxesPath(dshHome);
-  const store = await loadSandboxes(sandboxesPath);
+  const store = fsOps === DEFAULT_FS ? (await loadSandboxesCached(sandboxesPath)).result : await loadSandboxes(sandboxesPath);
   const archivedSet = archivedSessionSet(ctx);
   const workspacePaths = collectAllWorkspacePaths(ctx, loaded.manifest, store);
   const registeredPaths = Object.values(store.sandboxes).map(entry => entry.path);
@@ -620,12 +663,15 @@ async function cleanupChatSandboxesOp({ ctx, dshHome, fsOps = DEFAULT_FS }, payl
 
   let removedCount = 0;
   let freedBytes = 0;
+  const removedKeys = [];
   const deletedWorkspaceIds = [];
   const skipped = [];
   const failed = [];
   const now = Date.now();
 
-  for (const [key, entry] of Object.entries(store.sandboxes)) {
+  const entries = Object.entries(store.sandboxes);
+  const candidates = [];
+  for (const [key, entry] of entries) {
     if (mode === 'archived' && !(archivedSet.has(key) || entry.status === 'archived')) continue;
     if (mode === 'ids' && !targetIds.has(key)) continue;
     if (mode === 'empty' && entry.status === 'pending' && now - entry.createdAt < PENDING_GC_GRACE_MS) {
@@ -643,69 +689,71 @@ async function cleanupChatSandboxesOp({ ctx, dshHome, fsOps = DEFAULT_FS }, payl
       skipped.push({ sessionId: key, reason: 'session-running' });
       continue;
     }
+    candidates.push([key, entry]);
+  }
 
+  await runBounded(candidates, mode === 'empty' ? 8 : 6, async ([key, entry]) => {
     try {
       if (mode === 'empty') {
         const live = sessions?.get?.(key);
         if (live?.blank === true && live?.retainedBy?.mainView > 0) {
           skipped.push({ sessionId: key, reason: 'active-blank' });
-          continue;
+          return;
         }
-        let entries;
+        let dirEntries;
         try {
-          entries = await fsOps.readdir(entry.path);
+          dirEntries = await fsOps.readdir(entry.path);
         } catch (error) {
           if (isMissingError(error)) {
-            await removeSandbox(sandboxesPath, key);
-            if (entry.workspaceId) {
-              deletedWorkspaceIds.push(entry.workspaceId);
-              await tryDeleteBackingWorkspace(ctx, entry.workspaceId);
-            }
+            removedKeys.push(key);
+            if (entry.workspaceId) deletedWorkspaceIds.push(entry.workspaceId);
             removedCount += 1;
-            continue;
+            return;
           }
           throw error;
         }
-        if (entries.length > 0) continue;
+        if (dirEntries.length > 0) return;
         await fsOps.rm(entry.path, { recursive: true, force: true });
-        await removeSandbox(sandboxesPath, key);
-        if (entry.workspaceId) {
-          deletedWorkspaceIds.push(entry.workspaceId);
-          await tryDeleteBackingWorkspace(ctx, entry.workspaceId);
-        }
+        removedKeys.push(key);
+        if (entry.workspaceId) deletedWorkspaceIds.push(entry.workspaceId);
         removedCount += 1;
-        continue;
+        return;
       }
 
       const stats = await scanDirectoryStats(entry.path, { fsOps });
       if (stats.exists) {
         await fsOps.rm(entry.path, { recursive: true, force: true });
       }
-      await removeSandbox(sandboxesPath, key);
-      if (entry.workspaceId) {
-        deletedWorkspaceIds.push(entry.workspaceId);
-        await tryDeleteBackingWorkspace(ctx, entry.workspaceId);
-      }
+      removedKeys.push(key);
+      if (entry.workspaceId) deletedWorkspaceIds.push(entry.workspaceId);
       removedCount += 1;
       freedBytes += stats.bytes;
     } catch (error) {
       failed.push({ sessionId: key, error: error instanceof Error ? error.message : String(error) });
     }
+  });
+
+  if (removedKeys.length > 0) {
+    await removeSandboxesBatch(sandboxesPath, removedKeys);
+  }
+  if (deletedWorkspaceIds.length > 0) {
+    await Promise.all(deletedWorkspaceIds.map(wsId => tryDeleteBackingWorkspace(ctx, wsId)));
   }
 
   return { ok: true, value: { removedCount, freedBytes, deletedWorkspaceIds, skipped, failed } };
 }
 
 async function listChatSandboxesOp({ ctx, dshHome, fsOps = DEFAULT_FS }, payload = {}) {
+  const includeStats = payload?.includeStats !== false;
   if (payload?.gcEmpty === true) {
     await cleanupChatSandboxesOp({ ctx, dshHome, fsOps }, { mode: 'empty' });
   }
-  const loaded = await loadManifest(dshHome);
+  const loaded = fsOps === DEFAULT_FS ? await loadManifestCached(dshHome) : await loadManifest(dshHome);
   const defaultRootPath = defaultScratchRoot(dshHome);
   const rootPath = chatsFolderOf(loaded.manifest) ?? defaultRootPath;
   const chatMode = chatModeOf(loaded.manifest);
   const sandboxesPath = defaultSandboxesPath(dshHome);
-  const store = await loadSandboxes(sandboxesPath);
+  const store = fsOps === DEFAULT_FS ? (await loadSandboxesCached(sandboxesPath)).result : await loadSandboxes(sandboxesPath);
   const archivedSet = archivedSessionSet(ctx);
   const workspacePaths = collectAllWorkspacePaths(ctx, loaded.manifest, store);
   const registeredPaths = Object.values(store.sandboxes).map(entry => entry.path);
@@ -715,46 +763,89 @@ async function listChatSandboxesOp({ ctx, dshHome, fsOps = DEFAULT_FS }, payload
       .filter(id => typeof id === 'string' && id.length > 0),
   )];
 
+  const entries = Object.entries(store.sandboxes);
   const sandboxes = [];
   let totalBytes = 0;
   let totalCount = 0;
 
-  for (const [key, entry] of Object.entries(store.sandboxes)) {
-    const stats = await scanDirectoryStats(entry.path, { fsOps });
-    if (entry.status === 'pending' && !stats.hasFiles) continue;
-    const isArchived = archivedSet.has(key) || entry.status === 'archived';
-    const isRunning = isSessionRunning(ctx, key);
-    const isManaged = isManagedSandboxPath({
-      targetPath: entry.path,
-      rootPath: entry.rootPath || rootPath,
-      registeredPaths,
-      workspacePaths,
-    });
-    const status = entry.status === 'graduated'
-      ? 'graduated'
-      : (isArchived ? 'archived' : entry.status);
+  if (!includeStats) {
+    for (const [key, entry] of entries) {
+      if (entry.status === 'pending') continue;
+      const isArchived = archivedSet.has(key) || entry.status === 'archived';
+      const isRunning = isSessionRunning(ctx, key);
+      const isManaged = isManagedSandboxPath({
+        targetPath: entry.path,
+        rootPath: entry.rootPath || rootPath,
+        registeredPaths,
+        workspacePaths,
+      });
+      const status = entry.status === 'graduated'
+        ? 'graduated'
+        : (isArchived ? 'archived' : entry.status);
 
-    totalCount += 1;
-    totalBytes += stats.bytes;
-    sandboxes.push({
-      sessionId: key,
-      path: entry.path,
-      rootPath: entry.rootPath,
-      status,
-      createdAt: entry.createdAt,
-      fileCount: stats.fileCount,
-      bytes: stats.bytes,
-      hasFiles: stats.hasFiles,
-      cacheBytes: stats.cacheBytes,
-      updatedAt: stats.updatedAt || entry.createdAt,
-      isArchived,
-      isRunning,
-      isSystemDrive: isSystemDrivePath(entry.path),
-      isManaged,
-      ...entry.workspaceId === undefined ? {} : { workspaceId: entry.workspaceId },
-      ...entry.graduatedToProjectId === undefined ? {} : { graduatedToProjectId: entry.graduatedToProjectId },
-      ...entry.graduatedSessionId === undefined ? {} : { graduatedSessionId: entry.graduatedSessionId },
+      totalCount += 1;
+      sandboxes.push({
+        sessionId: key,
+        path: entry.path,
+        rootPath: entry.rootPath,
+        status,
+        createdAt: entry.createdAt,
+        fileCount: 0,
+        bytes: 0,
+        hasFiles: false,
+        cacheBytes: 0,
+        updatedAt: entry.createdAt,
+        statsLoaded: false,
+        isArchived,
+        isRunning,
+        isSystemDrive: isSystemDrivePath(entry.path),
+        isManaged,
+        ...entry.workspaceId === undefined ? {} : { workspaceId: entry.workspaceId },
+        ...entry.graduatedToProjectId === undefined ? {} : { graduatedToProjectId: entry.graduatedToProjectId },
+        ...entry.graduatedSessionId === undefined ? {} : { graduatedSessionId: entry.graduatedSessionId },
+      });
+    }
+  } else {
+    const scanned = await runBounded(entries, 6, async ([key, entry]) => {
+      const stats = await scanDirectoryStats(entry.path, { fsOps });
+      return { key, entry, stats };
     });
+    for (const { key, entry, stats } of scanned) {
+      if (entry.status === 'pending' && !stats.hasFiles) continue;
+      const isArchived = archivedSet.has(key) || entry.status === 'archived';
+      const isRunning = isSessionRunning(ctx, key);
+      const isManaged = isManagedSandboxPath({
+        targetPath: entry.path,
+        rootPath: entry.rootPath || rootPath,
+        registeredPaths,
+        workspacePaths,
+      });
+      const status = entry.status === 'graduated'
+        ? 'graduated'
+        : (isArchived ? 'archived' : entry.status);
+
+      totalCount += 1;
+      totalBytes += stats.bytes;
+      sandboxes.push({
+        sessionId: key,
+        path: entry.path,
+        rootPath: entry.rootPath,
+        status,
+        createdAt: entry.createdAt,
+        fileCount: stats.fileCount,
+        bytes: stats.bytes,
+        hasFiles: stats.hasFiles,
+        cacheBytes: stats.cacheBytes,
+        updatedAt: stats.updatedAt || entry.createdAt,
+        isArchived,
+        isRunning,
+        isSystemDrive: isSystemDrivePath(entry.path),
+        isManaged,
+        ...entry.workspaceId === undefined ? {} : { workspaceId: entry.workspaceId },
+        ...entry.graduatedToProjectId === undefined ? {} : { graduatedToProjectId: entry.graduatedToProjectId },
+        ...entry.graduatedSessionId === undefined ? {} : { graduatedSessionId: entry.graduatedSessionId },
+      });
+    }
   }
 
   sandboxes.sort((left, right) => (right.updatedAt || 0) - (left.updatedAt || 0));

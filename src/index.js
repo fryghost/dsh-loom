@@ -18,7 +18,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { appendFile, lstat, mkdir, readFile, realpath, rename, stat } from 'node:fs/promises';
 
-import { loadManifest, saveManifest } from './host/manifest-store.js';
+import { loadManifest, loadManifestCached, saveManifest } from './host/manifest-store.js';
 import {
   defaultSandboxesPath,
   getGraduationNote,
@@ -36,14 +36,16 @@ import {
 } from './host/chat-sandbox-ops.js';
 import {
   defaultBindingsPath,
+  getSessionBinding,
   loadBindings,
+  loadBindingsCached,
   pruneProjectBindings,
   setBinding,
   setBindingsBatch,
 } from './host/session-bindings-store.js';
 import { createSkillProvider, listSkillFiles } from './host/skill-provider.js';
 import { registerProjectContextInjector } from './host/context-injector.js';
-import { scanFolderProfile } from './host/folder-scanner.js';
+import { clearFolderProfileCache, scanFolderProfile } from './host/folder-scanner.js';
 import skillRootsCore from './core/skill-roots.cjs';
 import contextPlanCore from './core/context-plan.cjs';
 import frontmatterCore from './core/frontmatter.cjs';
@@ -61,6 +63,16 @@ const { buildMigrationPlan } = migrationCore;
 const { normalizeComparablePath, projectStartWorkspaceId } = manifestCore;
 
 const CLIENT_LOG_MAX_BYTES = 1024 * 1024;
+const CANONICAL_PATH_TTL_MS = 15_000;
+const MAX_CANONICAL_PATH_CACHE = 512;
+
+const canonicalPathCache = new Map();
+const inFlightCanonicalPaths = new Map();
+const ensuredLogDirs = new Set();
+
+function clearCanonicalPathCache() {
+  canonicalPathCache.clear();
+}
 
 const name = 'dsh-loom';
 const inject = ['connection'];
@@ -113,11 +125,29 @@ async function workspaceFolderStatus(path) {
 }
 
 async function canonicalWorkspacePath(path) {
-  try {
-    return await realpath(path);
-  } catch {
-    return path;
-  }
+  if (typeof path !== 'string' || path.length === 0) return path;
+  const cached = canonicalPathCache.get(path);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+  const inFlight = inFlightCanonicalPaths.get(path);
+  if (inFlight !== undefined) return inFlight;
+  const promise = (async () => {
+    let resolved = path;
+    try {
+      resolved = await realpath(path);
+    } catch {
+      resolved = path;
+    }
+    canonicalPathCache.delete(path);
+    while (canonicalPathCache.size >= MAX_CANONICAL_PATH_CACHE) {
+      canonicalPathCache.delete(canonicalPathCache.keys().next().value);
+    }
+    canonicalPathCache.set(path, { value: resolved, expiresAt: Date.now() + CANONICAL_PATH_TTL_MS });
+    return resolved;
+  })().finally(() => {
+    if (inFlightCanonicalPaths.get(path) === promise) inFlightCanonicalPaths.delete(path);
+  });
+  inFlightCanonicalPaths.set(path, promise);
+  return promise;
 }
 
 async function configuredWritableFolders(sandboxPolicy) {
@@ -135,41 +165,45 @@ async function configuredWritableFolders(sandboxPolicy) {
 
 /** Gather on-disk skill inventories for every root of a project. */
 async function gatherSkills(roots) {
-  const skillsByRoot = {};
   const rootStates = {};
-  for (const root of roots) {
-    rootStates[root.path] = { exists: true };
-    const found = [];
+  const skillsByRoot = {};
+  const entries = await Promise.all(roots.map(async root => {
+    const state = { exists: true };
     const recordReadError = error => {
-      if (!isMissingPath(error)) rootStates[root.path].readError = true;
+      if (!isMissingPath(error)) state.readError = true;
     };
-    const files = await listSkillFiles(root.path, { onReadError: error => {
-      if (isMissingPath(error)) rootStates[root.path].exists = false;
-      else recordReadError(error);
-    } });
-    for (const file of files) {
+    const files = await listSkillFiles(root.path, {
+      onReadError: error => {
+        if (isMissingPath(error)) state.exists = false;
+        else recordReadError(error);
+      },
+    });
+    const parsedFiles = await Promise.all(files.map(async file => {
       try {
         const raw = await readFile(file.path, { encoding: 'utf8' });
         const parsed = parseSkillMetadata(raw);
-        if (parsed !== undefined) found.push({ ...parsed, path: file.path });
+        return parsed === undefined ? undefined : { ...parsed, path: file.path };
       } catch (error) {
         recordReadError(error);
+        return undefined;
       }
-    }
-    skillsByRoot[root.path] = found;
+    }));
+    return [root.path, state, parsedFiles.filter(Boolean)];
+  }));
+  for (const [rootPath, state, found] of entries) {
+    rootStates[rootPath] = state;
+    skillsByRoot[rootPath] = found;
   }
   return { skillsByRoot, rootStates };
 }
 
 /** Gather instruction-file facts (existence + size + excerpt) for a project. */
 async function gatherInstructions(candidates) {
-  const instructions = [];
-  for (const candidate of candidates) {
+  return Promise.all(candidates.map(async candidate => {
     try {
       const info = await stat(candidate.path);
       if (!info.isFile()) {
-        instructions.push({ ...candidate, exists: false, bytes: 0 });
-        continue;
+        return { ...candidate, exists: false, bytes: 0 };
       }
       let excerpt;
       let readError;
@@ -179,18 +213,17 @@ async function gatherInstructions(candidates) {
       } catch {
         readError = true;
       }
-      instructions.push({
+      return {
         ...candidate,
         exists: true,
         bytes: info.size,
         ...readError === undefined ? {} : { readError },
         ...excerpt === undefined ? {} : { excerpt },
-      });
+      };
     } catch (error) {
-      instructions.push({ ...candidate, exists: false, bytes: 0, readError: !isMissingPath(error) });
+      return { ...candidate, exists: false, bytes: 0, readError: !isMissingPath(error) };
     }
-  }
-  return instructions;
+  }));
 }
 
 /**
@@ -309,18 +342,15 @@ async function migrateSessionWith(ctx, sessionId, targetWorkspaceId) {
 
 function createRpcHandler(ctx, dshHome, invalidateSkillCatalog = () => {}) {
   const searchCache = createSessionSearchCache();
-  const readManifestFromDisk = async () => {
-    const loaded = await loadManifest(dshHome);
-    return loaded;
-  };
+  const readManifestFromDisk = async () => await loadManifest(dshHome);
 
   return async (endpoint, payload, signal) => {
     try {
       switch (endpoint) {
         case 'searchSessions': {
-          const loaded = await readManifestFromDisk();
+          const loaded = await loadManifestCached(dshHome);
           if (!loaded.ok) throw new Error(loaded.error ?? 'Could not read Loom projects');
-          const bindingsLoaded = await loadBindings(defaultBindingsPath(dshHome));
+          const bindingsLoaded = await loadBindingsCached(defaultBindingsPath(dshHome));
           const projects = loaded.manifest.projects;
           const ids = new Set(projects.flatMap(project => project.members.map(member => member.workspaceId)));
           const value = await searchSessionPage({
@@ -374,6 +404,7 @@ function createRpcHandler(ctx, dshHome, invalidateSkillCatalog = () => {}) {
           if (deletedIds.length > 0) {
             await pruneProjectBindings(bindingsPath, deletedIds).catch(() => {});
           }
+          clearCanonicalPathCache();
           return { ok: true, value: { manifest: saved.manifest, path: saved.path, revision: saved.revision } };
         }
 
@@ -439,19 +470,24 @@ function createRpcHandler(ctx, dshHome, invalidateSkillCatalog = () => {}) {
         }
 
         case 'report': {
-          // Client-side diagnostics land here.
-          //
-          // The slot renderer retires a registration whose callback throws —
-          // `slots.inject` stops its controller and rethrows asynchronously —
-          // so the failure never reaches any surface the user or the model can
-          // see. The client therefore reports its own registration outcome
-          // explicitly, and this endpoint appends it to a log under $DSH_HOME.
-          const line = {
-            at: new Date().toISOString(),
-            ...(payload !== null && typeof payload === 'object' ? payload : { value: payload }),
-          };
+          // Client-side diagnostics land here (supports single events and batched flushes).
+          const now = new Date().toISOString();
+          const items = payload !== null && typeof payload === 'object'
+            && payload.event === 'batch' && Array.isArray(payload.events)
+            ? payload.events
+            : [payload];
+          const text = items
+            .map(item => JSON.stringify({
+              at: now,
+              ...(item !== null && typeof item === 'object' ? item : { value: item }),
+            }))
+            .join('\n') + (items.length > 0 ? '\n' : '');
+          if (text.length === 0) return { ok: true, value: { path: join(dshHome, 'loom-client.log') } };
           const file = join(dshHome, 'loom-client.log');
-          await mkdir(dshHome, { recursive: true });
+          if (!ensuredLogDirs.has(dshHome)) {
+            await mkdir(dshHome, { recursive: true });
+            ensuredLogDirs.add(dshHome);
+          }
           try {
             const info = await stat(file);
             if (info.size >= CLIENT_LOG_MAX_BYTES) {
@@ -460,12 +496,28 @@ function createRpcHandler(ctx, dshHome, invalidateSkillCatalog = () => {}) {
           } catch {
             // Log does not exist yet (or rotate raced); proceed with append.
           }
-          await appendFile(file, `${JSON.stringify(line)}\n`, 'utf8');
+          try {
+            await appendFile(file, text, 'utf8');
+          } catch (error) {
+            if (isMissingPath(error)) {
+              ensuredLogDirs.delete(dshHome);
+              await mkdir(dshHome, { recursive: true });
+              ensuredLogDirs.add(dshHome);
+              await appendFile(file, text, 'utf8');
+            } else {
+              throw error;
+            }
+          }
           return { ok: true, value: { path: file } };
         }
 
         case 'preflight': {
-          const loaded = await readManifestFromDisk();
+          if (payload?.refresh === true) {
+            invalidateSkillCatalog();
+            clearCanonicalPathCache();
+            clearFolderProfileCache();
+          }
+          const loaded = await loadManifestCached(dshHome);
           const projectId = typeof payload?.projectId === 'string' ? payload.projectId : '';
           const project = loaded.manifest.projects.find(item => item.id === projectId);
           if (project === undefined) {
@@ -484,16 +536,21 @@ function createRpcHandler(ctx, dshHome, invalidateSkillCatalog = () => {}) {
             : projectStartWorkspaceId(project);
           const { roots } = skillRootsForProject(project, pathsByWorkspaceId);
           const { candidates } = instructionCandidatesForProject(project, pathsByWorkspaceId);
-          const [{ skillsByRoot, rootStates }, instructions, folderStatuses, canonicalPaths] = await Promise.all([
+          const [{ skillsByRoot, rootStates }, instructions, folderStatuses, canonicalPaths, scannedProfiles] = await Promise.all([
             gatherSkills(roots),
             gatherInstructions(candidates),
             Promise.all([...workspaces].map(async ([id, workspace]) => [id, await workspaceFolderStatus(workspace.path)])),
             Promise.all([...workspaces].map(async ([id, workspace]) => [id, await canonicalWorkspacePath(workspace.path)])),
+            Promise.all(project.members.map(async member => {
+              const folderPath = pathsByWorkspaceId[member.workspaceId];
+              if (typeof folderPath !== 'string' || folderPath.length === 0) return undefined;
+              return [member.workspaceId, await scanFolderProfile(folderPath, { note: member.note })];
+            })),
           ]);
           const statusesByWorkspaceId = Object.fromEntries(folderStatuses);
           const canonicalPathsByWorkspaceId = Object.fromEntries(canonicalPaths);
+          const scannedByWorkspaceId = new Map(scannedProfiles.filter(Boolean));
           const skills = ctx.get('skills');
-          if (payload?.refresh === true) invalidateSkillCatalog();
           // The new session does not have an agent scope yet. Preview the same
           // registry catalogue at its starting directory, including native providers.
           let effectiveSkills;
@@ -518,15 +575,15 @@ function createRpcHandler(ctx, dshHome, invalidateSkillCatalog = () => {}) {
                 && typeof (canonicalPathsByWorkspaceId[member.workspaceId] ?? pathsByWorkspaceId[member.workspaceId]) === 'string')
               .map(member => canonicalPathsByWorkspaceId[member.workspaceId] ?? pathsByWorkspaceId[member.workspaceId])
             : [];
-          const profileEntries = await Promise.all(project.members.map(async member => {
+          const profileEntries = project.members.map(member => {
             const folderPath = pathsByWorkspaceId[member.workspaceId];
             const status = statusesByWorkspaceId[member.workspaceId];
             if (status !== 'ready' || typeof folderPath !== 'string' || folderPath.length === 0) {
               return member.note ? [member.workspaceId, { kind: 'workspace', summary: member.note, topLevel: [], source: 'saved' }] : undefined;
             }
-            return [member.workspaceId, await scanFolderProfile(folderPath, { note: member.note })];
-          }));
-          const profilesByWorkspaceId = Object.fromEntries(profileEntries.filter(Boolean));
+            return [member.workspaceId, scannedByWorkspaceId.get(member.workspaceId)];
+          }).filter(entry => entry && entry[1]);
+          const profilesByWorkspaceId = Object.fromEntries(profileEntries);
           const plan = buildContextPlan({
             project,
             pathsByWorkspaceId,
@@ -777,26 +834,46 @@ function apply(ctx, config = {}) {
   }
 
   const getProjectsForPath = async (cwd) => {
-    const loaded = await loadManifest(dshHome);
-    const canonicalCwd = await canonicalWorkspacePath(cwd);
+    const loaded = await loadManifestCached(dshHome);
+    const projects = loaded.manifest.projects;
+    if (projects.length === 0) return { projects: [] };
+    const uniqueWorkspaceIds = new Set();
+    for (const project of projects) {
+      for (const member of project.members) {
+        uniqueWorkspaceIds.add(member.workspaceId);
+      }
+    }
+    const allWorkspaces = resolveWorkspaces(ctx, uniqueWorkspaceIds);
+    const [canonicalCwd, canonicalEntries] = await Promise.all([
+      canonicalWorkspacePath(cwd),
+      Promise.all([...allWorkspaces].map(async ([id, ws]) => [id, await canonicalWorkspacePath(ws.path)])),
+    ]);
+    const allCanonical = new Map(canonicalEntries);
+
     // Match on resolved (and canonical realpath) member paths so a session
     // whose cwd is any member folder (or a subdirectory of one) sees the whole project.
     const matched = [];
-    for (const project of loaded.manifest.projects) {
-      const workspaceIds = project.members.map(member => member.workspaceId);
-      const workspaces = resolveWorkspaces(ctx, workspaceIds);
-      const pathsByWorkspaceId = Object.fromEntries([...workspaces].map(([id, ws]) => [id, ws.path]));
-      const namesByWorkspaceId = Object.fromEntries([...workspaces].map(([id, ws]) => [id, ws.title]));
-      const canonicalEntries = await Promise.all(
-        [...workspaces].map(async ([id, ws]) => [id, await canonicalWorkspacePath(ws.path)]),
-      );
-      const canonicalPathsByWorkspaceId = Object.fromEntries(canonicalEntries);
-      const owns = Object.keys(pathsByWorkspaceId).some(id => {
-        const base = pathsByWorkspaceId[id];
-        const canonicalBase = canonicalPathsByWorkspaceId[id];
-        return (typeof base === 'string' && base.length > 0 && isSameOrInside(cwd, base))
-          || (typeof canonicalBase === 'string' && canonicalBase.length > 0 && isSameOrInside(canonicalCwd, canonicalBase));
-      });
+    for (const project of projects) {
+      const pathsByWorkspaceId = {};
+      const namesByWorkspaceId = {};
+      const canonicalPathsByWorkspaceId = {};
+      let owns = false;
+      for (const member of project.members) {
+        const id = member.workspaceId;
+        const ws = allWorkspaces.get(id);
+        if (ws === undefined) continue;
+        const base = ws.path;
+        const canonicalBase = allCanonical.get(id) ?? base;
+        pathsByWorkspaceId[id] = base;
+        namesByWorkspaceId[id] = ws.title;
+        canonicalPathsByWorkspaceId[id] = canonicalBase;
+        if (!owns && (
+          (typeof base === 'string' && base.length > 0 && isSameOrInside(cwd, base))
+          || (typeof canonicalBase === 'string' && canonicalBase.length > 0 && isSameOrInside(canonicalCwd, canonicalBase))
+        )) {
+          owns = true;
+        }
+      }
       if (owns) {
         matched.push({ project, pathsByWorkspaceId, namesByWorkspaceId, canonicalPathsByWorkspaceId });
       }
@@ -812,7 +889,6 @@ function apply(ctx, config = {}) {
       getProjectsForPath,
       isChatSandboxPath: cwd => isManagedPathInStore(sandboxesPath, cwd),
       includeProfileSkill: true,
-      readText: async path => await readFile(path, { encoding: 'utf8' }),
     });
     const dispose = scope.skills.registerProvider(control => {
       invalidateSkillCatalog = control?.invalidate;
@@ -826,10 +902,7 @@ function apply(ctx, config = {}) {
   const bindingsPath = defaultBindingsPath(dshHome);
   registerProjectContextInjector(ctx, {
     getProjectsForPath,
-    getSessionBinding: async (sessionId) => {
-      const loaded = await loadBindings(bindingsPath);
-      return loaded.bindings[sessionId];
-    },
+    getSessionBinding: sessionId => getSessionBinding(bindingsPath, sessionId),
     getGraduationNote: async (sessionId) => await getGraduationNote(sandboxesPath, sessionId),
     getSandboxInfo: async () => {
       const sandboxPolicy = typeof ctx.get === 'function' ? ctx.get('sandboxPolicy') : undefined;

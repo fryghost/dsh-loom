@@ -12,11 +12,36 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 const BINDINGS_SCHEMA_VERSION = 1;
+const MAX_CACHE_ENTRIES = 64;
 const writeQueues = new Map();
+const bindingsCache = new Map();
+const inFlightReads = new Map();
+
+async function statSignature(filePath) {
+  try {
+    const info = await stat(filePath, { bigint: true });
+    return `${info.mtimeNs}:${info.ctimeNs}:${info.size}:${info.ino}`;
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null;
+    return 'err';
+  }
+}
+
+function setBindingsCache(filePath, sig, result) {
+  if (!sig || sig === 'err') {
+    bindingsCache.delete(filePath);
+    return;
+  }
+  bindingsCache.delete(filePath);
+  while (bindingsCache.size >= MAX_CACHE_ENTRIES) {
+    bindingsCache.delete(bindingsCache.keys().next().value);
+  }
+  bindingsCache.set(filePath, { sig, result });
+}
 
 function enqueue(filePath, task) {
   const previous = writeQueues.get(filePath) ?? Promise.resolve();
@@ -56,15 +81,60 @@ function normalizeBindings(raw) {
   return bindings;
 }
 
-async function loadBindings(filePath) {
+async function readAndNormalizeBindings(filePath, sig) {
   try {
     const text = await readFile(filePath, { encoding: 'utf8' });
     const parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
-    return { bindings: normalizeBindings(parsed), path: filePath };
+    const result = { bindings: normalizeBindings(parsed), path: filePath };
+    if (sig !== undefined) setBindingsCache(filePath, sig, result);
+    return result;
   } catch (error) {
-    if (error?.code === 'ENOENT') return { bindings: {}, path: filePath };
-    return { bindings: {}, path: filePath, corrupted: true };
+    if (error?.code === 'ENOENT') {
+      if (sig !== undefined) bindingsCache.delete(filePath);
+      return { bindings: {}, path: filePath };
+    }
+    const result = { bindings: {}, path: filePath, corrupted: true };
+    if (sig !== undefined) setBindingsCache(filePath, sig, result);
+    return result;
   }
+}
+
+/** Zero-copy stat-validated reader for internal read-only host consumers. */
+async function loadBindingsCached(filePath) {
+  const sig = await statSignature(filePath);
+  if (sig === null) {
+    bindingsCache.delete(filePath);
+    return { bindings: {}, path: filePath };
+  }
+  if (sig !== 'err') {
+    const cached = bindingsCache.get(filePath);
+    if (cached && cached.sig === sig) {
+      return cached.result;
+    }
+    const flightKey = `${filePath}::${sig}`;
+    const existing = inFlightReads.get(flightKey);
+    if (existing !== undefined) return existing;
+    const promise = readAndNormalizeBindings(filePath, sig).finally(() => {
+      if (inFlightReads.get(flightKey) === promise) inFlightReads.delete(flightKey);
+    });
+    inFlightReads.set(flightKey, promise);
+    return promise;
+  }
+  return readAndNormalizeBindings(filePath);
+}
+
+async function loadBindings(filePath) {
+  const result = await loadBindingsCached(filePath);
+  return { ...result, bindings: { ...result.bindings } };
+}
+
+/** O(1) stat-validated lookup without cloning the entire bindings map. */
+async function getSessionBinding(filePath, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined;
+  const loaded = await loadBindingsCached(filePath);
+  return Object.prototype.hasOwnProperty.call(loaded.bindings, sessionId)
+    ? loaded.bindings[sessionId]
+    : undefined;
 }
 
 async function saveBindingsAtomic(filePath, bindings) {
@@ -79,7 +149,10 @@ async function saveBindingsAtomic(filePath, bindings) {
     await rm(tmp, { force: true }).catch(() => {});
     throw error;
   }
-  return { bindings: normalized, path: filePath };
+  const result = { bindings: normalized, path: filePath };
+  const sig = await statSignature(filePath);
+  setBindingsCache(filePath, sig, result);
+  return result;
 }
 
 async function setBinding(filePath, sessionId, projectId, now = () => Date.now()) {
@@ -161,7 +234,9 @@ async function pruneProjectBindings(filePath, deletedProjectIds) {
 export {
   BINDINGS_SCHEMA_VERSION,
   defaultBindingsPath,
+  getSessionBinding,
   loadBindings,
+  loadBindingsCached,
   normalizeBindings,
   pruneProjectBindings,
   setBinding,
